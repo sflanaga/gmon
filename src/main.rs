@@ -15,8 +15,8 @@ const HISTORY_SIZE: usize = 60;
 const UPDATE_RATE_MS: u64 = 1000;
 const PADDING: f32 = 30.0;
 const LEFT_AXIS_WIDTH: f32 = 50.0;
-const RIGHT_AXIS_WIDTH: f32 = 160.0; 
-const BOTTOM_LEGEND_HEIGHT: f32 = 60.0;
+const RIGHT_AXIS_WIDTH: f32 = 180.0; 
+const BOTTOM_LEGEND_HEIGHT: f32 = 100.0; // Increased to fit time axis + legend
 
 #[derive(Parser, Debug, Clone, Default)]
 pub struct Cli {
@@ -34,7 +34,6 @@ pub fn main() -> iced::Result {
         list_system_sources();
         return Ok(());
     }
-
     SystemMonitor::run(Settings {
         antialiasing: true,
         flags: args,
@@ -46,7 +45,6 @@ fn list_system_sources() {
     println!("--- Available Network Interfaces ---");
     let networks = Networks::new_with_refreshed_list();
     for (name, _) in &networks { println!("  > {}", name); }
-
     println!("\n--- Available Disks (IO) ---");
     let disks = Disks::new_with_refreshed_list();
     for disk in &disks {
@@ -54,23 +52,22 @@ fn list_system_sources() {
     }
 }
 
-fn get_disk_io_bytes(target: &Option<String>) -> u64 {
+fn get_disk_io_stats(target: &Option<String>) -> (u64, u64) {
     if let Ok(content) = fs::read_to_string("/proc/diskstats") {
         for line in content.lines() {
             let parts: Vec<&str> = line.split_whitespace().collect();
             if parts.len() > 10 {
                 let dev_name = parts[2];
                 let is_match = target.as_ref().map_or(true, |t| t.contains(dev_name) || dev_name.contains(t));
-                
                 if is_match {
-                    let read_sectors: u64 = parts[5].parse().unwrap_or(0);
-                    let write_sectors: u64 = parts[9].parse().unwrap_or(0);
-                    return (read_sectors + write_sectors) * 512;
+                    let r_sectors: u64 = parts[5].parse().unwrap_or(0);
+                    let w_sectors: u64 = parts[9].parse().unwrap_or(0);
+                    return (r_sectors * 512, w_sectors * 512);
                 }
             }
         }
     }
-    0
+    (0, 0)
 }
 
 fn format_throughput(bytes: f32) -> String {
@@ -87,12 +84,13 @@ struct SystemMonitor {
     flags: Cli,
     cpu_history: VecDeque<f32>,
     mem_history: VecDeque<f32>,
-    net_history: VecDeque<f32>,
-    io_history: VecDeque<f32>,
-    last_net_total: u64,
-    last_io_total: u64,
-    current_net_rate: f32,
-    current_io_rate: f32,
+    net_down_hist: VecDeque<f32>,
+    net_up_hist: VecDeque<f32>,
+    io_read_hist: VecDeque<f32>,
+    io_write_hist: VecDeque<f32>,
+    last_net: (u64, u64),
+    last_io: (u64, u64),
+    current_rates: [f32; 4],
     graph_cache: Cache,
 }
 
@@ -115,12 +113,13 @@ impl Application for SystemMonitor {
                 flags,
                 cpu_history: zeroes.clone(),
                 mem_history: zeroes.clone(),
-                net_history: zeroes.clone(),
-                io_history: zeroes.clone(),
-                last_net_total: 0,
-                last_io_total: 0,
-                current_net_rate: 0.0,
-                current_io_rate: 0.0,
+                net_down_hist: zeroes.clone(),
+                net_up_hist: zeroes.clone(),
+                io_read_hist: zeroes.clone(),
+                io_write_hist: zeroes.clone(),
+                last_net: (0, 0),
+                last_io: (0, 0),
+                current_rates: [0.0; 4],
                 graph_cache: Cache::default(),
             },
             Command::none(),
@@ -139,19 +138,29 @@ impl Application for SystemMonitor {
                 Self::push_history(&mut self.cpu_history, self.sys.global_cpu_info().cpu_usage());
                 Self::push_history(&mut self.mem_history, (self.sys.used_memory() as f32 / self.sys.total_memory() as f32) * 100.0);
 
-                let net_total: u64 = self.networks.iter()
-                    .filter(|(name, _)| self.flags.net_source.as_ref().map_or(true, |s| *name == s))
-                    .map(|(_, d)| d.received() + d.transmitted()).sum();
-                self.current_net_rate = net_total.saturating_sub(self.last_net_total) as f32;
-                Self::push_history(&mut self.net_history, self.current_net_rate);
-                self.last_net_total = net_total;
-
-                let io_total = get_disk_io_bytes(&self.flags.io_source);
-                if self.last_io_total > 0 {
-                    self.current_io_rate = io_total.saturating_sub(self.last_io_total) as f32;
+                let (mut total_rx, mut total_tx) = (0, 0);
+                for (name, d) in &self.networks {
+                    if self.flags.net_source.as_ref().map_or(true, |s| name == s) {
+                        total_rx += d.received();
+                        total_tx += d.transmitted();
+                    }
                 }
-                Self::push_history(&mut self.io_history, self.current_io_rate);
-                self.last_io_total = io_total;
+                let rx_rate = total_rx.saturating_sub(self.last_net.0) as f32;
+                let tx_rate = total_tx.saturating_sub(self.last_net.1) as f32;
+                Self::push_history(&mut self.net_down_hist, rx_rate);
+                Self::push_history(&mut self.net_up_hist, tx_rate);
+                self.last_net = (total_rx, total_tx);
+                self.current_rates[0] = rx_rate;
+                self.current_rates[1] = tx_rate;
+
+                let (r_bytes, w_bytes) = get_disk_io_stats(&self.flags.io_source);
+                let r_rate = if self.last_io.0 > 0 { r_bytes.saturating_sub(self.last_io.0) as f32 } else { 0.0 };
+                let w_rate = if self.last_io.1 > 0 { w_bytes.saturating_sub(self.last_io.1) as f32 } else { 0.0 };
+                Self::push_history(&mut self.io_read_hist, r_rate);
+                Self::push_history(&mut self.io_write_hist, w_rate);
+                self.last_io = (r_bytes, w_bytes);
+                self.current_rates[2] = r_rate;
+                self.current_rates[3] = w_rate;
 
                 self.graph_cache.clear();
             }
@@ -163,10 +172,11 @@ impl Application for SystemMonitor {
         Canvas::new(GraphProgram {
             cpu: &self.cpu_history,
             mem: &self.mem_history,
-            net: &self.net_history,
-            io: &self.io_history,
-            net_rate: self.current_net_rate,
-            io_rate: self.current_io_rate,
+            net_down: &self.net_down_hist,
+            net_up: &self.net_up_hist,
+            io_read: &self.io_read_hist,
+            io_write: &self.io_write_hist,
+            rates: self.current_rates,
             flags: self.flags.clone(),
         })
         .width(Length::Fill).height(Length::Fill).into()
@@ -187,10 +197,11 @@ impl SystemMonitor {
 struct GraphProgram<'a> {
     cpu: &'a VecDeque<f32>,
     mem: &'a VecDeque<f32>,
-    net: &'a VecDeque<f32>,
-    io: &'a VecDeque<f32>,
-    net_rate: f32,
-    io_rate: f32,
+    net_down: &'a VecDeque<f32>,
+    net_up: &'a VecDeque<f32>,
+    io_read: &'a VecDeque<f32>,
+    io_write: &'a VecDeque<f32>,
+    rates: [f32; 4],
     flags: Cli,
 }
 
@@ -199,7 +210,7 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
 
     fn draw(&self, _st: &Self::State, renderer: &iced::Renderer, _th: &Theme, bounds: Rectangle, _cu: Cursor) -> Vec<Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
-        frame.fill(&Path::rectangle(Point::ORIGIN, frame.size()), Color::from_rgb8(30, 30, 46));
+        frame.fill(&Path::rectangle(Point::ORIGIN, frame.size()), Color::from_rgb8(15, 15, 20));
 
         let graph_rect = Rectangle {
             x: PADDING + LEFT_AXIS_WIDTH,
@@ -208,43 +219,59 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
             height: bounds.height - (PADDING * 2.0) - BOTTOM_LEGEND_HEIGHT,
         };
 
-        let cpu_color = Color::from_rgb8(255, 99, 71);    
-        let mem_color = Color::from_rgb8(60, 179, 113);   
-        let net_color = Color::from_rgb8(100, 149, 237);  
-        let io_color = Color::from_rgb8(255, 215, 0);     
+        // --- DRAW TIME AXIS (X-AXIS) ---
+        let num_ticks = 10;
+        let tick_spacing = (HISTORY_SIZE as f32 / num_ticks as f32).ceil();
+        let total_time_span = (HISTORY_SIZE as u64 * UPDATE_RATE_MS) / 1000;
 
-        // Left Axis: Percentage
-        for i in 0..=4 {
-            let y = graph_rect.y + (graph_rect.height * (1.0 - i as f32 / 4.0));
+        for i in 0..=num_ticks {
+            let tick_index = i as f32 * tick_spacing;
+            if tick_index > HISTORY_SIZE as f32 { break; }
+
+            let x = graph_rect.x + (tick_index * (graph_rect.width / (HISTORY_SIZE as f32 - 1.0)));
+            // Time relative to "Now" (0s)
+            let seconds_ago = total_time_span - ((tick_index as u64 * UPDATE_RATE_MS) / 1000);
+            
+            // Draw tick mark
+            let mut tick_path = Builder::new();
+            tick_path.move_to(Point::new(x, graph_rect.y + graph_rect.height));
+            tick_path.line_to(Point::new(x, graph_rect.y + graph_rect.height + 5.0));
+            frame.stroke(&tick_path.build(), Stroke::default().with_color(Color::from_rgb(0.3, 0.3, 0.3)).with_width(1.0));
+
+            // Draw time label
             frame.fill_text(Text {
-                content: format!("{}%", i * 25),
-                position: Point::new(PADDING, y - 7.0),
-                color: Color::WHITE, size: 12.0.into(), ..Text::default()
+                content: format!("-{}s", seconds_ago),
+                position: Point::new(x - 10.0, graph_rect.y + graph_rect.height + 10.0),
+                color: Color::from_rgb(0.6, 0.6, 0.6),
+                size: 10.0.into(),
+                ..Text::default()
             });
         }
 
-        // Right Axis A: Network Throughput
-        let max_net = self.net.iter().cloned().fold(1024.0, f32::max);
+        // Colors
+        let cpu_col = Color::from_rgb8(255, 80, 80);
+        let mem_col = Color::from_rgb8(80, 255, 80);
+        let net_dn_col = Color::from_rgb8(0, 255, 255);
+        let net_up_col = Color::from_rgb8(50, 100, 255);
+        let io_rd_col = Color::from_rgb8(150, 255, 50);
+        let io_wr_col = Color::from_rgb8(255, 180, 0);
+
+        // --- DRAW SCALES (Y-AXES) ---
         for i in 0..=4 {
             let y = graph_rect.y + (graph_rect.height * (1.0 - i as f32 / 4.0));
-            let val = max_net * (i as f32 / 4.0);
-            frame.fill_text(Text {
-                content: format_throughput(val),
-                position: Point::new(graph_rect.x + graph_rect.width + 10.0, y - 7.0),
-                color: net_color, size: 10.0.into(), ..Text::default()
-            });
+            frame.fill_text(Text { content: format!("{}%", i * 25), position: Point::new(PADDING, y - 7.0), color: Color::WHITE, size: 12.0.into(), ..Text::default() });
         }
 
-        // Right Axis B: IO Throughput
-        let max_io = self.io.iter().cloned().fold(1024.0, f32::max);
+        let max_net = self.net_down.iter().chain(self.net_up.iter()).cloned().fold(1024.0, f32::max);
         for i in 0..=4 {
             let y = graph_rect.y + (graph_rect.height * (1.0 - i as f32 / 4.0));
-            let val = max_io * (i as f32 / 4.0);
-            frame.fill_text(Text {
-                content: format_throughput(val),
-                position: Point::new(graph_rect.x + graph_rect.width + 85.0, y - 7.0),
-                color: io_color, size: 10.0.into(), ..Text::default()
-            });
+            frame.fill_text(Text { content: format_throughput(max_net * (i as f32 / 4.0)), position: Point::new(graph_rect.x + graph_rect.width + 10.0, y - 7.0), color: net_dn_col, size: 10.0.into(), ..Text::default() });
+        }
+
+        let max_io = self.io_read.iter().chain(self.io_write.iter()).cloned().fold(1024.0, f32::max);
+        for i in 0..=4 {
+            let y = graph_rect.y + (graph_rect.height * (1.0 - i as f32 / 4.0));
+            frame.fill_text(Text { content: format_throughput(max_io * (i as f32 / 4.0)), position: Point::new(graph_rect.x + graph_rect.width + 95.0, y - 7.0), color: io_wr_col, size: 10.0.into(), ..Text::default() });
         }
 
         // --- DRAW LINES ---
@@ -260,29 +287,27 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
             frame.stroke(&builder.build(), Stroke::default().with_color(color).with_width(2.0));
         };
 
-        draw_line(self.cpu, cpu_color, 100.0);
-        draw_line(self.mem, mem_color, 100.0);
-        draw_line(self.net, net_color, max_net);
-        draw_line(self.io, io_color, max_io);
+        draw_line(self.cpu, cpu_col, 100.0);
+        draw_line(self.mem, mem_col, 100.0);
+        draw_line(self.net_down, net_dn_col, max_net);
+        draw_line(self.net_up, net_up_col, max_net);
+        draw_line(self.io_read, io_rd_col, max_io);
+        draw_line(self.io_write, io_wr_col, max_io);
 
         // --- LEGEND ---
-        let legend_y = graph_rect.y + graph_rect.height + 30.0;
-        let mut draw_item = |label: &str, color: Color, x: f32| {
-            frame.fill(&Path::rectangle(Point::new(x, legend_y), Size::new(12.0, 12.0)), color);
-            frame.fill_text(Text {
-                content: label.to_string(),
-                position: Point::new(x + 18.0, legend_y - 2.0),
-                color: Color::WHITE, size: 13.0.into(), ..Text::default()
-            });
+        let lx = graph_rect.x;
+        let ly = graph_rect.y + graph_rect.height + 40.0; // Pushed down to clear time axis
+        let mut draw_it = |label: &str, color: Color, x: f32, y: f32| {
+            frame.fill(&Path::rectangle(Point::new(x, y), Size::new(10.0, 10.0)), color);
+            frame.fill_text(Text { content: label.to_string(), position: Point::new(x + 15.0, y - 2.0), color: Color::WHITE, size: 12.0.into(), ..Text::default() });
         };
 
-        let net_name = self.flags.net_source.clone().unwrap_or_else(|| "Net".into());
-        let io_name = self.flags.io_source.clone().unwrap_or_else(|| "IO".into());
-
-        draw_item(&format!("CPU: {:.0}%", self.cpu.back().unwrap_or(&0.0)), cpu_color, graph_rect.x);
-        draw_item(&format!("Mem: {:.0}%", self.mem.back().unwrap_or(&0.0)), mem_color, graph_rect.x + 110.0);
-        draw_item(&format!("{}: {}", net_name, format_throughput(self.net_rate)), net_color, graph_rect.x + 220.0);
-        draw_item(&format!("{}: {}", io_name, format_throughput(self.io_rate)), io_color, graph_rect.x + 380.0);
+        draw_it(&format!("CPU: {:.1}%", self.cpu.back().unwrap()), cpu_col, lx, ly);
+        draw_it(&format!("Mem: {:.1}%", self.mem.back().unwrap()), mem_col, lx + 120.0, ly);
+        draw_it(&format!("Net DN: {}", format_throughput(self.rates[0])), net_dn_col, lx + 240.0, ly);
+        draw_it(&format!("Net UP: {}", format_throughput(self.rates[1])), net_up_col, lx + 400.0, ly);
+        draw_it(&format!("IO RD: {}", format_throughput(self.rates[2])), io_rd_col, lx + 240.0, ly + 25.0);
+        draw_it(&format!("IO WR: {}", format_throughput(self.rates[3])), io_wr_col, lx + 400.0, ly + 25.0);
 
         vec![frame.into_geometry()]
     }
