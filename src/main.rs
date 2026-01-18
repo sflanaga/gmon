@@ -15,7 +15,6 @@ const HISTORY_SIZE: usize = 60;
 const UPDATE_RATE_MS: u64 = 1000;
 const PADDING: f32 = 30.0;
 const LEFT_AXIS_WIDTH: f32 = 50.0;
-// Increased to fit two columns of throughput labels on the right
 const RIGHT_AXIS_WIDTH: f32 = 160.0; 
 const BOTTOM_LEGEND_HEIGHT: f32 = 60.0;
 
@@ -209,15 +208,12 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
             height: bounds.height - (PADDING * 2.0) - BOTTOM_LEGEND_HEIGHT,
         };
 
-        // Standardized Colors
-        let cpu_color = Color::from_rgb8(255, 99, 71);    // Red-ish
-        let mem_color = Color::from_rgb8(60, 179, 113);   // Green
-        let net_color = Color::from_rgb8(100, 149, 237);  // Blue
-        let io_color = Color::from_rgb8(255, 215, 0);     // Gold
+        let cpu_color = Color::from_rgb8(255, 99, 71);    
+        let mem_color = Color::from_rgb8(60, 179, 113);   
+        let net_color = Color::from_rgb8(100, 149, 237);  
+        let io_color = Color::from_rgb8(255, 215, 0);     
 
-        // --- DRAW SCALES ---
-
-        // 1. Left Axis: Percentage (White)
+        // Left Axis: Percentage
         for i in 0..=4 {
             let y = graph_rect.y + (graph_rect.height * (1.0 - i as f32 / 4.0));
             frame.fill_text(Text {
@@ -227,7 +223,7 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
             });
         }
 
-        // 2. Right Axis A: Network Throughput (Blue)
+        // Right Axis A: Network Throughput
         let max_net = self.net.iter().cloned().fold(1024.0, f32::max);
         for i in 0..=4 {
             let y = graph_rect.y + (graph_rect.height * (1.0 - i as f32 / 4.0));
@@ -239,7 +235,7 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
             });
         }
 
-        // 3. Right Axis B: IO Throughput (Gold)
+        // Right Axis B: IO Throughput
         let max_io = self.io.iter().cloned().fold(1024.0, f32::max);
         for i in 0..=4 {
             let y = graph_rect.y + (graph_rect.height * (1.0 - i as f32 / 4.0));
