@@ -14,8 +14,8 @@ use std::fs;
 const PADDING: f32 = 30.0;
 const LEFT_AXIS_WIDTH: f32 = 50.0;
 const RIGHT_AXIS_WIDTH: f32 = 140.0; 
-const BOTTOM_LEGEND_HEIGHT: f32 = 120.0;
-const COLUMN_GAP: f32 = 100.0; // Increased gap for grid mode labels
+const BOTTOM_LEGEND_HEIGHT: f32 = 140.0; // Increased to accommodate time labels
+const COLUMN_GAP: f32 = 100.0; 
 
 #[derive(Parser, Debug, Clone, Default)]
 pub struct Cli {
@@ -196,6 +196,7 @@ impl Application for SystemMonitor {
             io_write: self.get_view(&self.io_write_hist),
             rates: self.current_rates,
             interval: self.flags.interval,
+            scroll_offset: self.scroll_offset,
             is_grid_view: self.is_grid_view,
         })
         .width(Length::Fill).height(Length::Fill).into()
@@ -230,7 +231,7 @@ impl SystemMonitor {
 struct GraphProgram {
     cpu: Vec<f32>, mem: Vec<f32>, net_down: Vec<f32>, net_up: Vec<f32>,
     io_read: Vec<f32>, io_write: Vec<f32>, rates: [f32; 4], 
-    interval: u64, is_grid_view: bool,
+    interval: u64, scroll_offset: usize, is_grid_view: bool,
 }
 
 impl canvas::Program<Message> for GraphProgram {
@@ -253,22 +254,39 @@ impl canvas::Program<Message> for GraphProgram {
             if !title.is_empty() {
                 frame.fill_text(Text {
                     content: title.to_string(),
-                    position: Point::new(rect.x + 5.0, rect.y - 30.0), // Higher to avoid scale overlap
+                    position: Point::new(rect.x + 5.0, rect.y - 30.0),
                     color: Color::WHITE, size: 14.0.into(), ..Text::default()
                 });
             }
 
+            // Draw X-axis Time Legend
+            let len = data[0].0.len();
+            if len > 1 {
+                let step_count = 5; // Number of time labels to show
+                for i in 0..=step_count {
+                    let idx = (i * (len - 1)) / step_count;
+                    let x = rect.x + (idx as f32 * (rect.width / (len as f32 - 1.0)));
+                    let total_idx_ago = (len - 1 - idx) + self.scroll_offset;
+                    let secs_ago = (total_idx_ago as u64 * self.interval) / 1000;
+                    
+                    frame.fill_text(Text {
+                        content: format!("-{}s", secs_ago),
+                        position: Point::new(x - 10.0, rect.y + rect.height + 10.0),
+                        color: Color::from_rgb(0.4, 0.4, 0.4), size: 10.0.into(), ..Text::default()
+                    });
+                }
+            }
+
+            // Draw Y-axis Grid and Labels
             for i in 0..=4 {
                 let y = rect.y + (rect.height * (1.0 - i as f32 / 4.0));
                 frame.stroke(&Path::line(Point::new(rect.x, y), Point::new(rect.x + rect.width, y)), 
                     Stroke::default().with_color(Color::from_rgb8(30, 30, 35)).with_width(1.0));
                 
-                // Left Axis (%)
                 let left_val = i as f32 / 4.0 * data[0].2;
                 let left_text = if data[0].2 == 100.0 { format!("{}%", i * 25) } else { format_short_unit(left_val) };
                 frame.fill_text(Text { content: left_text, position: Point::new(rect.x - 45.0, y - 7.0), color: Color::from_rgb(0.5, 0.5, 0.5), size: 10.0.into(), ..Text::default() });
                 
-                // Right Axes (Single View)
                 if !self.is_grid_view {
                    let n_val = i as f32 / 4.0 * max_n;
                    frame.fill_text(Text { content: format_short_unit(n_val), position: Point::new(rect.x + rect.width + 10.0, y - 7.0), color: c_nd, size: 10.0.into(), ..Text::default() });
@@ -277,6 +295,7 @@ impl canvas::Program<Message> for GraphProgram {
                 }
             }
 
+            // Draw Lines
             for (hist, col, mv) in data {
                 if hist.len() < 2 { continue; }
                 let step = rect.width / (hist.len() as f32 - 1.0);
@@ -311,13 +330,12 @@ impl canvas::Program<Message> for GraphProgram {
                 (&self.io_read, c_ir, max_i), (&self.io_write, c_iw, max_i)
             ], "");
             
-            // Axis headers (Shifted up to avoid overlap)
             frame.fill_text(Text { content: "Net".to_string(), position: Point::new(graph_rect.x + graph_rect.width + 10.0, graph_rect.y - 20.0), color: c_nd, size: 10.0.into(), ..Text::default() });
             frame.fill_text(Text { content: "Disk".to_string(), position: Point::new(graph_rect.x + graph_rect.width + 75.0, graph_rect.y - 20.0), color: c_ir, size: 10.0.into(), ..Text::default() });
         }
 
         let lx = PADDING + LEFT_AXIS_WIDTH;
-        let ly1 = bounds.height - BOTTOM_LEGEND_HEIGHT + 30.0;
+        let ly1 = bounds.height - BOTTOM_LEGEND_HEIGHT + 60.0; // Pushed down to clear time labels
         let ly2 = ly1 + 30.0;
         let col_w = (bounds.width - (PADDING * 2.0)) / 3.0;
 
