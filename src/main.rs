@@ -159,8 +159,12 @@ impl Application for SystemMonitor {
 
     fn update(&mut self, message: Message) -> Command<Message> {
         match message {
+
             Message::Tick => {
-                // CPU
+                // 1. Define the time factor (how many seconds per tick)
+                let interval_sec = self.flags.interval as f32 / 1000.0;
+
+                // CPU (Remains percentage-based)
                 read_to_buffer_static(&mut self.file_stat, &mut self.read_buffer);
                 let current_cpu = parse_cpu_stat(&self.read_buffer);
                 let diff_total = current_cpu.total().saturating_sub(self.last_cpu.total());
@@ -169,27 +173,29 @@ impl Application for SystemMonitor {
                 self.last_cpu = current_cpu;
                 Self::push_hist(&mut self.cpu_hist, usage, self.flags.history);
 
-                // MEM
+                // MEM (Remains percentage-based)
                 read_to_buffer_static(&mut self.file_mem, &mut self.read_buffer);
                 let (total_m, avail_m) = parse_mem_info(&self.read_buffer);
                 let mem_usage = if total_m > 0 { (total_m.saturating_sub(avail_m) as f32 / total_m as f32) * 100.0 } else { 0.0 };
                 Self::push_hist(&mut self.mem_hist, mem_usage, self.flags.history);
 
-                // NET
+                // NET (Corrected to Rate Per Second)
                 read_to_buffer_static(&mut self.file_net, &mut self.read_buffer);
                 let (rx, tx) = parse_net_dev(&self.read_buffer, &self.flags.net_source);
-                let rx_rate = if self.last_net.0 == 0 { 0.0 } else { rx.saturating_sub(self.last_net.0) as f32 };
-                let tx_rate = if self.last_net.1 == 0 { 0.0 } else { tx.saturating_sub(self.last_net.1) as f32 };
+                // Divide delta by interval_sec to get bytes/sec
+                let rx_rate = (rx.saturating_sub(self.last_net.0) as f32) / interval_sec;
+                let tx_rate = (tx.saturating_sub(self.last_net.1) as f32) / interval_sec;
                 Self::push_hist(&mut self.net_down_hist, rx_rate, self.flags.history);
                 Self::push_hist(&mut self.net_up_hist, tx_rate, self.flags.history);
                 self.last_net = (rx, tx);
                 self.current_rates[0] = rx_rate; self.current_rates[1] = tx_rate;
 
-                // DISK IO
+                // DISK IO (Corrected to Rate Per Second)
                 read_to_buffer_static(&mut self.file_io, &mut self.read_buffer);
                 let (rb, wb) = parse_disk_io(&self.read_buffer, &self.flags.io_source);
-                let r_rate = if self.last_io.0 > 0 { rb.saturating_sub(self.last_io.0) as f32 } else { 0.0 };
-                let w_rate = if self.last_io.1 > 0 { wb.saturating_sub(self.last_io.1) as f32 } else { 0.0 };
+                // Divide delta by interval_sec to get bytes/sec
+                let r_rate = (rb.saturating_sub(self.last_io.0) as f32) / interval_sec;
+                let w_rate = (wb.saturating_sub(self.last_io.1) as f32) / interval_sec;
                 Self::push_hist(&mut self.io_read_hist, r_rate, self.flags.history);
                 Self::push_hist(&mut self.io_write_hist, w_rate, self.flags.history);
                 self.last_io = (rb, wb);
