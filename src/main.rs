@@ -7,7 +7,6 @@ use iced::{
 };
 use std::collections::VecDeque;
 use std::time::Duration;
-use sysinfo::{System, Networks, Disks}; 
 use clap::Parser;
 use std::fs;
 
@@ -39,11 +38,9 @@ pub fn main() -> iced::Result {
         return Ok(());
     }
     SystemMonitor::run(Settings {
-        // In your version, vsync and antialiasing are top-level fields
         antialiasing: false, 
         flags: args,
         window: window::Settings {
-            // "always_on_top" is replaced by "level" in this version
             level: window::Level::Normal,
             visible: true,
             resizable: true,
@@ -57,18 +54,53 @@ pub fn main() -> iced::Result {
 
 fn list_system_sources() {
     println!("--- Available Network Interfaces ---");
-    let networks = Networks::new_with_refreshed_list();
-    for (name, _) in &networks { println!("  > {}", name); }
+    // Parse /proc/net/dev manually
+    if let Ok(content) = fs::read_to_string("/proc/net/dev") {
+        for line in content.lines().skip(2) {
+            if let Some((name, _)) = line.split_once(':') {
+                println!("  > {}", name.trim());
+            }
+        }
+    }
+
     println!("\n--- Available Disks (IO) ---");
-    let disks = Disks::new_with_refreshed_list();
-    for disk in &disks {
-        println!("  > Device: {:?} | Mount: {:?}", disk.name(), disk.mount_point());
+    // Parse /proc/mounts manually
+    if let Ok(content) = fs::read_to_string("/proc/mounts") {
+        for line in content.lines() {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.len() >= 2 && parts[0].starts_with("/dev/") {
+                println!("  > Device: {} | Mount: {}", parts[0], parts[1]);
+            }
+        }
+    }
+}
+
+// Minimal struct to store raw CPU counters
+#[derive(Debug, Clone, Copy, Default)]
+struct CpuRaw {
+    user: u64,
+    nice: u64,
+    system: u64,
+    idle: u64,
+    iowait: u64,
+    irq: u64,
+    softirq: u64,
+    steal: u64,
+}
+
+impl CpuRaw {
+    fn total(&self) -> u64 {
+        self.user + self.nice + self.system + self.idle + self.iowait 
+        + self.irq + self.softirq + self.steal
+    }
+
+    fn work(&self) -> u64 {
+        self.total() - self.idle - self.iowait
     }
 }
 
 struct SystemMonitor {
-    sys: System,
-    networks: Networks,
+    last_cpu: CpuRaw,
     flags: Cli,
     cpu_hist: VecDeque<f32>,
     mem_hist: VecDeque<f32>,
@@ -102,16 +134,12 @@ impl Application for SystemMonitor {
         let mut zeroes = VecDeque::new();
         for _ in 0..flags.history { zeroes.push_back(0.0); }
         
-        // FIX: Use System::new() to avoid background threads for processes/disks.
-        let mut sys = System::new();
-        // Manually refresh only what we use on startup.
-        sys.refresh_cpu();
-        sys.refresh_memory();
+        // Initial read to prevent first-tick spike
+        let initial_cpu = read_proc_stat();
 
         (
             SystemMonitor {
-                sys,
-                networks: Networks::new_with_refreshed_list(),
+                last_cpu: initial_cpu,
                 visible_len: 60,
                 scroll_offset: 0,
                 is_grid_view: false,
@@ -137,30 +165,52 @@ impl Application for SystemMonitor {
     fn update(&mut self, message: Message) -> Command<Message> {
         match message {
             Message::Tick => {
-                // FIX: Targeted refresh for CPU and Memory only.
-                self.sys.refresh_cpu();
-                self.sys.refresh_memory();
+                // --- 1. CPU (Manual /proc/stat) ---
+                let current_cpu = read_proc_stat();
+                let diff_total = current_cpu.total().saturating_sub(self.last_cpu.total());
+                let diff_work = current_cpu.work().saturating_sub(self.last_cpu.work());
                 
-                // Network uses its own specialized refresher.
-                self.networks.refresh();
+                let usage = if diff_total == 0 { 0.0 } else {
+                    (diff_work as f32 / diff_total as f32) * 100.0
+                };
+                self.last_cpu = current_cpu;
+                Self::push_hist(&mut self.cpu_hist, usage, self.flags.history);
 
-                Self::push_hist(&mut self.cpu_hist, self.sys.global_cpu_info().cpu_usage(), self.flags.history);
-                Self::push_hist(&mut self.mem_hist, (self.sys.used_memory() as f32 / self.sys.total_memory() as f32) * 100.0, self.flags.history);
+                // --- 2. Memory (Manual /proc/meminfo) ---
+                let (total_mem, avail_mem) = read_mem_info();
+                let mem_usage = if total_mem > 0 {
+                    ((total_mem.saturating_sub(avail_mem)) as f32 / total_mem as f32) * 100.0
+                } else { 0.0 };
+                Self::push_hist(&mut self.mem_hist, mem_usage, self.flags.history);
 
+                // --- 3. Network (Manual /proc/net/dev) ---
                 let (mut total_rx, mut total_tx) = (0, 0);
-                for (name, d) in &self.networks {
-                    if self.flags.net_source.as_ref().map_or(true, |s| name == s) {
-                        total_rx += d.received(); total_tx += d.transmitted();
+                if let Ok(content) = fs::read_to_string("/proc/net/dev") {
+                    for line in content.lines().skip(2) {
+                        // Lines look like: "  eth0: 1234 56 0 0 ... 5678 90 0 0 ..."
+                        if let Some((name_part, stats_part)) = line.split_once(':') {
+                            if self.flags.net_source.as_ref().map_or(true, |s| name_part.trim() == s) {
+                                let parts: Vec<&str> = stats_part.split_whitespace().collect();
+                                if parts.len() >= 9 {
+                                    total_rx += parts[0].parse::<u64>().unwrap_or(0);
+                                    total_tx += parts[8].parse::<u64>().unwrap_or(0);
+                                }
+                            }
+                        }
                     }
                 }
                 let rx_rate = total_rx.saturating_sub(self.last_net.0) as f32;
                 let tx_rate = total_tx.saturating_sub(self.last_net.1) as f32;
+                // Handle wrap-around or first tick
+                let rx_rate = if self.last_net.0 == 0 { 0.0 } else { rx_rate };
+                let tx_rate = if self.last_net.1 == 0 { 0.0 } else { tx_rate };
+
                 Self::push_hist(&mut self.net_down_hist, rx_rate, self.flags.history);
                 Self::push_hist(&mut self.net_up_hist, tx_rate, self.flags.history);
                 self.last_net = (total_rx, total_tx);
                 self.current_rates[0] = rx_rate; self.current_rates[1] = tx_rate;
 
-                // Disk IO is refreshed manually by reading /proc/diskstats below.
+                // --- 4. Disk IO (Manual /proc/diskstats) ---
                 let (r_bytes, w_bytes) = get_disk_io_stats(&self.flags.io_source);
                 let r_rate = if self.last_io.0 > 0 { r_bytes.saturating_sub(self.last_io.0) as f32 } else { 0.0 };
                 let w_rate = if self.last_io.1 > 0 { w_bytes.saturating_sub(self.last_io.1) as f32 } else { 0.0 };
@@ -258,7 +308,8 @@ struct GraphProgram {
 impl canvas::Program<Message> for GraphProgram {
     type State = ();
     fn draw(&self, _st: &Self::State, renderer: &iced::Renderer, _th: &Theme, bounds: Rectangle, _cu: Cursor) -> Vec<Geometry> {
-        println!(">>> Redraw triggered at {:?}", std::time::Instant::now());
+        // CPU DEBUG LOG
+        // println!(">>> Redraw triggered at {:?}", std::time::Instant::now());
 
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         frame.fill(&Path::rectangle(Point::ORIGIN, frame.size()), Color::from_rgb8(15, 15, 20));
@@ -373,6 +424,53 @@ impl canvas::Program<Message> for GraphProgram {
 
         vec![frame.into_geometry()]
     }
+}
+
+// --- Helpers for ZERO-DEP manual parsing ---
+
+fn read_proc_stat() -> CpuRaw {
+    // Reads /proc/stat: "cpu  2234 32 4324 234234 234 234 234 ..."
+    if let Ok(content) = fs::read_to_string("/proc/stat") {
+        if let Some(line) = content.lines().next() {
+            if line.starts_with("cpu ") {
+                let parts: Vec<&str> = line.split_whitespace().skip(1).collect();
+                if parts.len() >= 7 {
+                    return CpuRaw {
+                        user: parts[0].parse().unwrap_or(0),
+                        nice: parts[1].parse().unwrap_or(0),
+                        system: parts[2].parse().unwrap_or(0),
+                        idle: parts[3].parse().unwrap_or(0),
+                        iowait: parts[4].parse().unwrap_or(0),
+                        irq: parts[5].parse().unwrap_or(0),
+                        softirq: parts[6].parse().unwrap_or(0),
+                        steal: parts[7].parse().unwrap_or(0),
+                    };
+                }
+            }
+        }
+    }
+    CpuRaw::default()
+}
+
+fn read_mem_info() -> (u64, u64) {
+    // Returns (Total, Available) in KB
+    let mut total = 0;
+    let mut avail = 0;
+    if let Ok(content) = fs::read_to_string("/proc/meminfo") {
+        for line in content.lines() {
+            if line.starts_with("MemTotal:") {
+                if let Some(val) = parse_kb(line) { total = val; }
+            } else if line.starts_with("MemAvailable:") {
+                if let Some(val) = parse_kb(line) { avail = val; }
+            }
+        }
+    }
+    (total, avail)
+}
+
+fn parse_kb(line: &str) -> Option<u64> {
+    // "MemTotal:       32846884 kB" -> 32846884
+    line.split_whitespace().nth(1).and_then(|v| v.parse().ok())
 }
 
 fn get_disk_io_stats(target: &Option<String>) -> (u64, u64) {
