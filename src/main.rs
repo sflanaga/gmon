@@ -14,7 +14,7 @@ use std::fs;
 const PADDING: f32 = 30.0;
 const LEFT_AXIS_WIDTH: f32 = 50.0;
 const RIGHT_AXIS_WIDTH: f32 = 140.0; 
-const BOTTOM_LEGEND_HEIGHT: f32 = 140.0; // Increased to accommodate time labels
+const BOTTOM_LEGEND_HEIGHT: f32 = 140.0; 
 const COLUMN_GAP: f32 = 100.0; 
 
 #[derive(Parser, Debug, Clone, Default)]
@@ -240,12 +240,13 @@ impl canvas::Program<Message> for GraphProgram {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         frame.fill(&Path::rectangle(Point::ORIGIN, frame.size()), Color::from_rgb8(15, 15, 20));
 
-        let c_cpu = Color::from_rgb8(255, 80, 80); 
-        let c_mem = Color::from_rgb8(80, 255, 80);
-        let c_nd = Color::from_rgb8(0, 255, 255); 
-        let c_nu = Color::from_rgb8(50, 100, 255);
-        let c_ir = Color::from_rgb8(150, 255, 50); 
-        let c_iw = Color::from_rgb8(255, 180, 0);
+        // Distinct colors for all 6 measurements
+        let c_cpu = Color::from_rgb8(255, 80, 80);   // Red
+        let c_mem = Color::from_rgb8(208, 128, 255); // Purple
+        let c_nd = Color::from_rgb8(0, 255, 255);    // Cyan
+        let c_nu = Color::from_rgb8(50, 100, 255);   // Blue
+        let c_ir = Color::from_rgb8(255, 255, 0);    // Yellow
+        let c_iw = Color::from_rgb8(255, 180, 0);    // Orange
 
         let max_n = self.net_down.iter().chain(self.net_up.iter()).fold(1024.0f32, |a, &b| a.max(b)) * 1.1;
         let max_i = self.io_read.iter().chain(self.io_write.iter()).fold(1024.0f32, |a, &b| a.max(b)) * 1.1;
@@ -259,10 +260,9 @@ impl canvas::Program<Message> for GraphProgram {
                 });
             }
 
-            // Draw X-axis Time Legend
             let len = data[0].0.len();
             if len > 1 {
-                let step_count = 5; // Number of time labels to show
+                let step_count = 5;
                 for i in 0..=step_count {
                     let idx = (i * (len - 1)) / step_count;
                     let x = rect.x + (idx as f32 * (rect.width / (len as f32 - 1.0)));
@@ -277,7 +277,6 @@ impl canvas::Program<Message> for GraphProgram {
                 }
             }
 
-            // Draw Y-axis Grid and Labels
             for i in 0..=4 {
                 let y = rect.y + (rect.height * (1.0 - i as f32 / 4.0));
                 frame.stroke(&Path::line(Point::new(rect.x, y), Point::new(rect.x + rect.width, y)), 
@@ -295,7 +294,6 @@ impl canvas::Program<Message> for GraphProgram {
                 }
             }
 
-            // Draw Lines
             for (hist, col, mv) in data {
                 if hist.len() < 2 { continue; }
                 let step = rect.width / (hist.len() as f32 - 1.0);
@@ -335,7 +333,7 @@ impl canvas::Program<Message> for GraphProgram {
         }
 
         let lx = PADDING + LEFT_AXIS_WIDTH;
-        let ly1 = bounds.height - BOTTOM_LEGEND_HEIGHT + 60.0; // Pushed down to clear time labels
+        let ly1 = bounds.height - BOTTOM_LEGEND_HEIGHT + 60.0;
         let ly2 = ly1 + 30.0;
         let col_w = (bounds.width - (PADDING * 2.0)) / 3.0;
 
