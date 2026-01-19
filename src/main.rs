@@ -31,6 +31,8 @@ pub struct Cli {
 }
 
 pub fn main() -> iced::Result {
+// This line captures the RUST_LOG env var and starts printing to stderr
+    env_logger::init();
     let args = Cli::parse();
     if args.list {
         list_system_sources();
