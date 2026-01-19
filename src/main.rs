@@ -258,7 +258,6 @@ impl canvas::Program<Message> for GraphProgram {
         }
         let max_n = self.net_down.iter().chain(self.net_up.iter()).fold(1024.0f32, |a, &b| a.max(b));
         let max_i = self.io_read.iter().chain(self.io_write.iter()).fold(1024.0f32, |a, &b| a.max(b));
-
         // --- Draw Lines ---
         let mut draw_l = |data: &[f32], col: Color, mv: f32| {
             if data.len() < 2 { return; }
@@ -269,8 +268,18 @@ impl canvas::Program<Message> for GraphProgram {
                 let y = graph_rect.y + graph_rect.height - ((v / mv).min(1.0) * graph_rect.height);
                 if i == 0 { b.move_to(Point::new(x, y)); } else { b.line_to(Point::new(x, y)); }
             }
-            frame.stroke(&b.build(), Stroke::default().with_color(col).with_width(2.0));
+            
+            // Added Round LineJoin and LineCap for smoother anti-aliasing
+            frame.stroke(
+                &b.build(), 
+                Stroke::default()
+                    .with_color(col)
+                    .with_width(2.0)
+                    .with_line_join(canvas::LineJoin::Round)
+                    .with_line_cap(canvas::LineCap::Round)
+            );
         };
+        
         draw_l(&self.cpu, c_cpu, 100.0); draw_l(&self.mem, c_mem, 100.0);
         draw_l(&self.net_down, c_nd, max_n); draw_l(&self.net_up, c_nu, max_n);
         draw_l(&self.io_read, c_ir, max_i); draw_l(&self.io_write, c_iw, max_i);
