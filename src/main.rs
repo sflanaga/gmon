@@ -39,8 +39,18 @@ pub fn main() -> iced::Result {
         return Ok(());
     }
     SystemMonitor::run(Settings {
-        antialiasing: false,
+        // In your version, vsync and antialiasing are top-level fields
+        antialiasing: false, 
         flags: args,
+        window: window::Settings {
+            // "always_on_top" is replaced by "level" in this version
+            level: window::Level::Normal,
+            visible: true,
+            resizable: true,
+            decorations: true,
+            transparent: false,
+            ..window::Settings::default()
+        },
         ..Settings::default()
     })
 }
@@ -92,11 +102,9 @@ impl Application for SystemMonitor {
         let mut zeroes = VecDeque::new();
         for _ in 0..flags.history { zeroes.push_back(0.0); }
         
-        // FIX: Use System::new() instead of new_all() to avoid background threads
-        // for components we don't use (like processes, users, and disks).
+        // FIX: Use System::new() to avoid background threads for processes/disks.
         let mut sys = System::new();
-        
-        // Initial refresh only for CPU and RAM
+        // Manually refresh only what we use on startup.
         sys.refresh_cpu();
         sys.refresh_memory();
 
@@ -127,11 +135,13 @@ impl Application for SystemMonitor {
     fn title(&self) -> String { "Rust System Monitor".into() }
 
     fn update(&mut self, message: Message) -> Command<Message> {
-            //println!("Update triggered by: {:?}", message);
         match message {
             Message::Tick => {
+                // FIX: Targeted refresh for CPU and Memory only.
                 self.sys.refresh_cpu();
                 self.sys.refresh_memory();
+                
+                // Network uses its own specialized refresher.
                 self.networks.refresh();
 
                 Self::push_hist(&mut self.cpu_hist, self.sys.global_cpu_info().cpu_usage(), self.flags.history);
@@ -150,6 +160,7 @@ impl Application for SystemMonitor {
                 self.last_net = (total_rx, total_tx);
                 self.current_rates[0] = rx_rate; self.current_rates[1] = tx_rate;
 
+                // Disk IO is refreshed manually by reading /proc/diskstats below.
                 let (r_bytes, w_bytes) = get_disk_io_stats(&self.flags.io_source);
                 let r_rate = if self.last_io.0 > 0 { r_bytes.saturating_sub(self.last_io.0) as f32 } else { 0.0 };
                 let w_rate = if self.last_io.1 > 0 { w_bytes.saturating_sub(self.last_io.1) as f32 } else { 0.0 };
@@ -247,10 +258,11 @@ struct GraphProgram {
 impl canvas::Program<Message> for GraphProgram {
     type State = ();
     fn draw(&self, _st: &Self::State, renderer: &iced::Renderer, _th: &Theme, bounds: Rectangle, _cu: Cursor) -> Vec<Geometry> {
+        println!(">>> Redraw triggered at {:?}", std::time::Instant::now());
+
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         frame.fill(&Path::rectangle(Point::ORIGIN, frame.size()), Color::from_rgb8(15, 15, 20));
 
-        // Distinct colors for all 6 measurements
         let c_cpu = Color::from_rgb8(255, 80, 80);   // Red
         let c_mem = Color::from_rgb8(208, 128, 255); // Purple
         let c_nd = Color::from_rgb8(0, 255, 255);    // Cyan
@@ -368,6 +380,7 @@ fn get_disk_io_stats(target: &Option<String>) -> (u64, u64) {
         for l in c.lines() {
             let p: Vec<&str> = l.split_whitespace().collect();
             if p.len() > 10 && target.as_ref().map_or(true, |t| p[2].contains(t)) {
+                // Sectors read/written * 512 bytes per sector
                 return (p[5].parse().unwrap_or(0) * 512, p[9].parse().unwrap_or(0) * 512);
             }
         }
