@@ -13,14 +13,14 @@ use std::fs;
 
 const PADDING: f32 = 30.0;
 const LEFT_AXIS_WIDTH: f32 = 50.0;
-const RIGHT_AXIS_WIDTH: f32 = 180.0; 
-const BOTTOM_LEGEND_HEIGHT: f32 = 120.0; // Increased to fit two rows of legend
+const RIGHT_AXIS_WIDTH: f32 = 80.0; // Restored for bytes legend
+const BOTTOM_LEGEND_HEIGHT: f32 = 120.0;
 
 #[derive(Parser, Debug, Clone, Default)]
 pub struct Cli {
     #[arg(short = 'I', long, default_value_t = 1000)]
     pub interval: u64,
-    #[arg(short = 'H', long, default_value_t = 60)]
+    #[arg(short = 'H', long, default_value_t = 1200)] 
     pub history: usize,
     #[arg(short, long)]
     pub net_source: Option<String>,
@@ -31,7 +31,6 @@ pub struct Cli {
 }
 
 pub fn main() -> iced::Result {
-// This line captures the RUST_LOG env var and starts printing to stderr
     env_logger::init();
     let args = Cli::parse();
     if args.list {
@@ -71,6 +70,7 @@ struct SystemMonitor {
     current_rates: [f32; 4],
     visible_len: usize,
     scroll_offset: usize,
+    is_grid_view: bool,
     graph_cache: Cache,
 }
 
@@ -93,8 +93,9 @@ impl Application for SystemMonitor {
             SystemMonitor {
                 sys: System::new_all(),
                 networks: Networks::new_with_refreshed_list(),
-                visible_len: flags.history,
+                visible_len: 60,
                 scroll_offset: 0,
+                is_grid_view: false,
                 flags,
                 cpu_hist: zeroes.clone(),
                 mem_hist: zeroes.clone(),
@@ -146,12 +147,15 @@ impl Application for SystemMonitor {
 
                 self.graph_cache.clear();
             }
-            Message::EventOccurred(Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. })) => {
+            Message::EventOccurred(Event::Keyboard(keyboard::Event::KeyPressed { key, .. })) => {
                 match key.as_ref() {
                     keyboard::Key::Character("q") | keyboard::Key::Character("Q") => {
                         return window::close(window::Id::MAIN);
                     }
-                    keyboard::Key::Character("+") | keyboard::Key::Character("=") if modifiers.shift() => {
+                    keyboard::Key::Character("s") | keyboard::Key::Character("S") => {
+                        self.is_grid_view = !self.is_grid_view;
+                    }
+                    keyboard::Key::Character("=") => {
                         self.visible_len = (self.visible_len / 2).max(10);
                     }
                     keyboard::Key::Character("-") => {
@@ -172,7 +176,7 @@ impl Application for SystemMonitor {
         Command::none()
     }
 
-    fn view(&self) -> Element<Message> {
+    fn view(&self) -> Element<'_, Message> {
         Canvas::new(GraphProgram {
             cpu: self.get_view(&self.cpu_hist),
             mem: self.get_view(&self.mem_hist),
@@ -182,6 +186,7 @@ impl Application for SystemMonitor {
             io_write: self.get_view(&self.io_write_hist),
             rates: self.current_rates,
             interval: self.flags.interval,
+            is_grid_view: self.is_grid_view,
         })
         .width(Length::Fill).height(Length::Fill).into()
     }
@@ -214,7 +219,8 @@ impl SystemMonitor {
 
 struct GraphProgram {
     cpu: Vec<f32>, mem: Vec<f32>, net_down: Vec<f32>, net_up: Vec<f32>,
-    io_read: Vec<f32>, io_write: Vec<f32>, rates: [f32; 4], interval: u64,
+    io_read: Vec<f32>, io_write: Vec<f32>, rates: [f32; 4], 
+    interval: u64, is_grid_view: bool,
 }
 
 impl canvas::Program<Message> for GraphProgram {
@@ -223,27 +229,6 @@ impl canvas::Program<Message> for GraphProgram {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         frame.fill(&Path::rectangle(Point::ORIGIN, frame.size()), Color::from_rgb8(15, 15, 20));
 
-        let graph_rect = Rectangle {
-            x: PADDING + LEFT_AXIS_WIDTH, y: PADDING,
-            width: bounds.width - (PADDING * 2.0) - LEFT_AXIS_WIDTH - RIGHT_AXIS_WIDTH,
-            height: bounds.height - (PADDING * 2.0) - BOTTOM_LEGEND_HEIGHT,
-        };
-
-        // --- Draw Time Axis ---
-        let len = self.cpu.len();
-        if len > 1 {
-            for i in (0..len).step_by((len / 10).max(1)) {
-                let x = graph_rect.x + (i as f32 * (graph_rect.width / (len as f32 - 1.0)));
-                let secs_ago = ((len - 1 - i) as u64 * self.interval) / 1000;
-                frame.fill_text(Text {
-                    content: format!("-{}s", secs_ago),
-                    position: Point::new(x - 10.0, graph_rect.y + graph_rect.height + 10.0),
-                    color: Color::from_rgb(0.5, 0.5, 0.5), size: 10.0.into(), ..Text::default()
-                });
-            }
-        }
-
-        // --- Colors ---
         let c_cpu = Color::from_rgb8(255, 80, 80); 
         let c_mem = Color::from_rgb8(80, 255, 80);
         let c_nd = Color::from_rgb8(0, 255, 255); 
@@ -251,56 +236,84 @@ impl canvas::Program<Message> for GraphProgram {
         let c_ir = Color::from_rgb8(150, 255, 50); 
         let c_iw = Color::from_rgb8(255, 180, 0);
 
-        // --- Scales ---
-        for i in 0..=4 {
-            let y = graph_rect.y + (graph_rect.height * (1.0 - i as f32 / 4.0));
-            frame.fill_text(Text { content: format!("{}%", i * 25), position: Point::new(PADDING, y - 7.0), color: Color::WHITE, size: 12.0.into(), ..Text::default() });
-        }
-        let max_n = self.net_down.iter().chain(self.net_up.iter()).fold(1024.0f32, |a, &b| a.max(b));
-        let max_i = self.io_read.iter().chain(self.io_write.iter()).fold(1024.0f32, |a, &b| a.max(b));
-        // --- Draw Lines ---
-        let mut draw_l = |data: &[f32], col: Color, mv: f32| {
-            if data.len() < 2 { return; }
-            let step = graph_rect.width / (data.len() as f32 - 1.0);
-            let mut b = Builder::new();
-            for (i, &v) in data.iter().enumerate() {
-                let x = graph_rect.x + (i as f32 * step);
-                let y = graph_rect.y + graph_rect.height - ((v / mv).min(1.0) * graph_rect.height);
-                if i == 0 { b.move_to(Point::new(x, y)); } else { b.line_to(Point::new(x, y)); }
-            }
-            
-            // Added Round LineJoin and LineCap for smoother anti-aliasing
-            frame.stroke(
-                &b.build(), 
-                Stroke::default()
-                    .with_color(col)
-                    .with_width(2.0)
-                    .with_line_join(canvas::LineJoin::Round)
-                    .with_line_cap(canvas::LineCap::Round)
-            );
-        };
-        
-        draw_l(&self.cpu, c_cpu, 100.0); draw_l(&self.mem, c_mem, 100.0);
-        draw_l(&self.net_down, c_nd, max_n); draw_l(&self.net_up, c_nu, max_n);
-        draw_l(&self.io_read, c_ir, max_i); draw_l(&self.io_write, c_iw, max_i);
+        let max_n = self.net_down.iter().chain(self.net_up.iter()).fold(1024.0f32, |a, &b| a.max(b)) * 1.2;
+        let max_i = self.io_read.iter().chain(self.io_write.iter()).fold(1024.0f32, |a, &b| a.max(b)) * 1.2;
 
-        // --- Legend (Two Rows) ---
-        let lx = graph_rect.x;
-        let ly1 = graph_rect.y + graph_rect.height + 45.0; // Row 1
-        let ly2 = ly1 + 30.0;                             // Row 2
-        let col_w = 200.0; // Space between columns
+        let mut draw_single_graph = |rect: Rectangle, data: Vec<(&Vec<f32>, Color, f32)>, title: &str| {
+            // Draw title if in grid view
+            if !title.is_empty() {
+                frame.fill_text(Text {
+                    content: title.to_string(),
+                    position: Point::new(rect.x + rect.width / 2.0 - 20.0, rect.y - 20.0),
+                    color: Color::WHITE, size: 14.0.into(), ..Text::default()
+                });
+            }
+
+            // Draw Scales & Grid
+            for i in 0..=4 {
+                let y = rect.y + (rect.height * (1.0 - i as f32 / 4.0));
+                frame.stroke(&Path::line(Point::new(rect.x, y), Point::new(rect.x + rect.width, y)), 
+                    Stroke::default().with_color(Color::from_rgb8(40, 40, 45)).with_width(1.0));
+                
+                // Left Axis (%)
+                frame.fill_text(Text { content: format!("{}%", i * 25), position: Point::new(rect.x - 45.0, y - 7.0), color: Color::from_rgb(0.5, 0.5, 0.5), size: 10.0.into(), ..Text::default() });
+                
+                // Right Axis (Bytes) - Only draw if throughput data is present
+                if data.iter().any(|(_, _, mv)| *mv > 100.0) {
+                   let bytes_val = i as f32 / 4.0 * data[0].2;
+                   frame.fill_text(Text { content: format_short_unit(bytes_val), position: Point::new(rect.x + rect.width + 10.0, y - 7.0), color: Color::from_rgb(0.4, 0.6, 0.6), size: 10.0.into(), ..Text::default() });
+                }
+            }
+
+            // Draw Lines
+            for (hist, col, mv) in data {
+                if hist.len() < 2 { continue; }
+                let step = rect.width / (hist.len() as f32 - 1.0);
+                let mut b = Builder::new();
+                for (i, &v) in hist.iter().enumerate() {
+                    let x = rect.x + (i as f32 * step);
+                    let y = rect.y + rect.height - ((v / mv).min(1.0) * rect.height);
+                    if i == 0 { b.move_to(Point::new(x, y)); } else { b.line_to(Point::new(x, y)); }
+                }
+                frame.stroke(&b.build(), Stroke::default().with_color(col).with_width(2.0).with_line_join(canvas::LineJoin::Round).with_line_cap(canvas::LineCap::Round));
+            }
+        };
+
+        if self.is_grid_view {
+            let cell_w = (bounds.width - PADDING * 4.0) / 2.0;
+            let cell_h = (bounds.height - BOTTOM_LEGEND_HEIGHT - PADDING * 3.0) / 2.0;
+
+            draw_single_graph(Rectangle { x: PADDING + 40.0, y: PADDING + 20.0, width: cell_w - 40.0, height: cell_h }, vec![(&self.cpu, c_cpu, 100.0)], "CPU (%)");
+            draw_single_graph(Rectangle { x: PADDING * 2.0 + cell_w + 40.0, y: PADDING + 20.0, width: cell_w - 40.0, height: cell_h }, vec![(&self.mem, c_mem, 100.0)], "RAM (%)");
+            draw_single_graph(Rectangle { x: PADDING + 40.0, y: PADDING * 2.0 + cell_h + 20.0, width: cell_w - 40.0, height: cell_h }, vec![(&self.net_down, c_nd, max_n), (&self.net_up, c_nu, max_n)], "NETWORK");
+            draw_single_graph(Rectangle { x: PADDING * 2.0 + cell_w + 40.0, y: PADDING * 2.0 + cell_h + 20.0, width: cell_w - 40.0, height: cell_h }, vec![(&self.io_read, c_ir, max_i), (&self.io_write, c_iw, max_i)], "DISK IO");
+        } else {
+            let graph_rect = Rectangle {
+                x: PADDING + LEFT_AXIS_WIDTH, y: PADDING,
+                width: bounds.width - (PADDING * 2.0) - LEFT_AXIS_WIDTH - RIGHT_AXIS_WIDTH,
+                height: bounds.height - (PADDING * 2.0) - BOTTOM_LEGEND_HEIGHT,
+            };
+            draw_single_graph(graph_rect, vec![
+                (&self.cpu, c_cpu, 100.0), (&self.mem, c_mem, 100.0),
+                (&self.net_down, c_nd, max_n), (&self.net_up, c_nu, max_n),
+                (&self.io_read, c_ir, max_i), (&self.io_write, c_iw, max_i)
+            ], "");
+        }
+
+        // --- Legend ---
+        let lx = PADDING + LEFT_AXIS_WIDTH;
+        let ly1 = bounds.height - BOTTOM_LEGEND_HEIGHT + 20.0;
+        let ly2 = ly1 + 30.0;
+        let col_w = 220.0;
 
         let mut draw_leg = |txt: String, col: Color, x: f32, y: f32| {
             frame.fill(&Path::rectangle(Point::new(x, y), Size::new(10.0, 10.0)), col);
             frame.fill_text(Text { content: txt, position: Point::new(x + 15.0, y - 2.0), color: Color::WHITE, size: 12.0.into(), ..Text::default() });
         };
 
-        // Row 1
         draw_leg(format!("CPU: {:.1}%", self.cpu.last().unwrap_or(&0.0)), c_cpu, lx, ly1);
         draw_leg(format!("Mem: {:.1}%", self.mem.last().unwrap_or(&0.0)), c_mem, lx + col_w, ly1);
         draw_leg(format!("Net Down: {}", format_throughput(self.rates[0])), c_nd, lx + col_w * 2.0, ly1);
-
-        // Row 2
         draw_leg(format!("Net Up: {}", format_throughput(self.rates[1])), c_nu, lx, ly2);
         draw_leg(format!("Disk Read: {}", format_throughput(self.rates[2])), c_ir, lx + col_w, ly2);
         draw_leg(format!("Disk Write: {}", format_throughput(self.rates[3])), c_iw, lx + col_w * 2.0, ly2);
@@ -325,4 +338,10 @@ fn format_throughput(b: f32) -> String {
     if b >= 1048576.0 { format!("{:.1}MB/s", b / 1048576.0) }
     else if b >= 1024.0 { format!("{:.1}KB/s", b / 1024.0) }
     else { format!("{:.0}B/s", b) }
+}
+
+fn format_short_unit(val: f32) -> String {
+    if val >= 1048576.0 { format!("{:.1}M", val / 1048576.0) }
+    else if val >= 1024.0 { format!("{:.0}K", val / 1024.0) }
+    else { format!("{:.0}", val) }
 }
