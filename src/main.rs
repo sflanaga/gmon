@@ -39,7 +39,7 @@ pub fn main() -> iced::Result {
         return Ok(());
     }
     SystemMonitor::run(Settings {
-        antialiasing: true,
+        antialiasing: false,
         flags: args,
         ..Settings::default()
     })
@@ -91,9 +91,18 @@ impl Application for SystemMonitor {
     fn new(flags: Cli) -> (Self, Command<Message>) {
         let mut zeroes = VecDeque::new();
         for _ in 0..flags.history { zeroes.push_back(0.0); }
+        
+        // FIX: Use System::new() instead of new_all() to avoid background threads
+        // for components we don't use (like processes, users, and disks).
+        let mut sys = System::new();
+        
+        // Initial refresh only for CPU and RAM
+        sys.refresh_cpu();
+        sys.refresh_memory();
+
         (
             SystemMonitor {
-                sys: System::new_all(),
+                sys,
                 networks: Networks::new_with_refreshed_list(),
                 visible_len: 60,
                 scroll_offset: 0,
@@ -118,6 +127,7 @@ impl Application for SystemMonitor {
     fn title(&self) -> String { "Rust System Monitor".into() }
 
     fn update(&mut self, message: Message) -> Command<Message> {
+            //println!("Update triggered by: {:?}", message);
         match message {
             Message::Tick => {
                 self.sys.refresh_cpu();
