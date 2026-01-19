@@ -118,13 +118,24 @@ impl Application for SystemMonitor {
         for _ in 0..flags.history { zeroes.push_back(0.0); }
         
         let mut file_stat = File::open("/proc/stat").expect("Failed to open /proc/stat");
-        let file_mem = File::open("/proc/meminfo").expect("Failed to open /proc/meminfo");
-        let file_net = File::open("/proc/net/dev").expect("Failed to open /proc/net/dev");
-        let file_io = File::open("/proc/diskstats").expect("Failed to open /proc/diskstats");
+        let mut file_mem = File::open("/proc/meminfo").expect("Failed to open /proc/meminfo");
+        let mut file_net = File::open("/proc/net/dev").expect("Failed to open /proc/net/dev");
+        let mut file_io = File::open("/proc/diskstats").expect("Failed to open /proc/diskstats");
         
         let mut initial_buffer = String::with_capacity(4096);
-        file_stat.read_to_string(&mut initial_buffer).ok();
+
+        // --- WARM UP PHASE ---
+        // Capture initial states so the first 'Tick' compares 'Now' to 'Start' 
+        // instead of 'Now' to 'Zero'.
+        
+        read_to_buffer_static(&mut file_stat, &mut initial_buffer);
         let initial_cpu = parse_cpu_stat(&initial_buffer);
+
+        read_to_buffer_static(&mut file_net, &mut initial_buffer);
+        let initial_net = parse_net_dev(&initial_buffer, &flags.net_source);
+
+        read_to_buffer_static(&mut file_io, &mut initial_buffer);
+        let initial_io = parse_disk_io(&initial_buffer, &flags.io_source);
 
         (
             SystemMonitor {
@@ -140,8 +151,8 @@ impl Application for SystemMonitor {
                 net_up_hist: zeroes.clone(),
                 io_read_hist: zeroes.clone(),
                 io_write_hist: zeroes.clone(),
-                last_net: (0, 0),
-                last_io: (0, 0),
+                last_net: initial_net, // Use warm sample
+                last_io: initial_io,   // Use warm sample
                 current_rates: [0.0; 4],
                 graph_cache: Cache::default(),
                 is_visible: true,
@@ -159,12 +170,11 @@ impl Application for SystemMonitor {
 
     fn update(&mut self, message: Message) -> Command<Message> {
         match message {
-
             Message::Tick => {
-                // 1. Define the time factor (how many seconds per tick)
+                // Calculate actual seconds elapsed per tick for normalization
                 let interval_sec = self.flags.interval as f32 / 1000.0;
 
-                // CPU (Remains percentage-based)
+                // CPU
                 read_to_buffer_static(&mut self.file_stat, &mut self.read_buffer);
                 let current_cpu = parse_cpu_stat(&self.read_buffer);
                 let diff_total = current_cpu.total().saturating_sub(self.last_cpu.total());
@@ -173,16 +183,15 @@ impl Application for SystemMonitor {
                 self.last_cpu = current_cpu;
                 Self::push_hist(&mut self.cpu_hist, usage, self.flags.history);
 
-                // MEM (Remains percentage-based)
+                // MEM
                 read_to_buffer_static(&mut self.file_mem, &mut self.read_buffer);
                 let (total_m, avail_m) = parse_mem_info(&self.read_buffer);
                 let mem_usage = if total_m > 0 { (total_m.saturating_sub(avail_m) as f32 / total_m as f32) * 100.0 } else { 0.0 };
                 Self::push_hist(&mut self.mem_hist, mem_usage, self.flags.history);
 
-                // NET (Corrected to Rate Per Second)
+                // NET - Normalized to Rate Per Second
                 read_to_buffer_static(&mut self.file_net, &mut self.read_buffer);
                 let (rx, tx) = parse_net_dev(&self.read_buffer, &self.flags.net_source);
-                // Divide delta by interval_sec to get bytes/sec
                 let rx_rate = (rx.saturating_sub(self.last_net.0) as f32) / interval_sec;
                 let tx_rate = (tx.saturating_sub(self.last_net.1) as f32) / interval_sec;
                 Self::push_hist(&mut self.net_down_hist, rx_rate, self.flags.history);
@@ -190,10 +199,9 @@ impl Application for SystemMonitor {
                 self.last_net = (rx, tx);
                 self.current_rates[0] = rx_rate; self.current_rates[1] = tx_rate;
 
-                // DISK IO (Corrected to Rate Per Second)
+                // DISK IO - Normalized to Rate Per Second
                 read_to_buffer_static(&mut self.file_io, &mut self.read_buffer);
                 let (rb, wb) = parse_disk_io(&self.read_buffer, &self.flags.io_source);
-                // Divide delta by interval_sec to get bytes/sec
                 let r_rate = (rb.saturating_sub(self.last_io.0) as f32) / interval_sec;
                 let w_rate = (wb.saturating_sub(self.last_io.1) as f32) / interval_sec;
                 Self::push_hist(&mut self.io_read_hist, r_rate, self.flags.history);
@@ -278,7 +286,6 @@ impl SystemMonitor {
     }
 }
 
-// Fixed helper function to avoid borrowing self mutably twice
 fn read_to_buffer_static(file: &mut File, buffer: &mut String) {
     buffer.clear();
     file.seek(SeekFrom::Start(0)).ok();
@@ -328,7 +335,9 @@ fn parse_net_dev(content: &str, target: &Option<String>) -> (u64, u64) {
 fn parse_disk_io(content: &str, target: &Option<String>) -> (u64, u64) {
     for line in content.lines() {
         let p: Vec<&str> = line.split_whitespace().collect();
-        if p.len() > 10 && target.as_ref().map_or(true, |t| p[2].contains(t)) {
+        // Index 2 is the device name. Index 5 = Sectors Read, Index 9 = Sectors Written.
+        if p.len() >= 14 && target.as_ref().map_or(true, |t| p[2].contains(t)) {
+            // Kernel /proc/diskstats uses 512-byte units
             return (p[5].parse::<u64>().unwrap_or(0) * 512, p[9].parse::<u64>().unwrap_or(0) * 512);
         }
     }
@@ -415,8 +424,14 @@ impl canvas::Program<Message> for GraphProgram {
 }
 
 fn format_throughput(b: f32) -> String {
-    if b >= 1048576.0 { format!("{:.1}MB/s", b / 1048576.0) } else if b >= 1024.0 { format!("{:.1}KB/s", b / 1024.0) } else { format!("{:.0}B/s", b) }
+    if b >= 1073741824.0 { format!("{:.1}GB/s", b / 1073741824.0) }
+    else if b >= 1048576.0 { format!("{:.1}MB/s", b / 1048576.0) } 
+    else if b >= 1024.0 { format!("{:.1}KB/s", b / 1024.0) } 
+    else { format!("{:.0}B/s", b) }
 }
 fn format_short_unit(val: f32) -> String {
-    if val >= 1048576.0 { format!("{:.1}M", val / 1048576.0) } else if val >= 1024.0 { format!("{:.0}K", val / 1024.0) } else { format!("{:.0}", val) }
+    if val >= 1073741824.0 { format!("{:.1}G", val / 1073741824.0) }
+    else if val >= 1048576.0 { format!("{:.1}M", val / 1048576.0) } 
+    else if val >= 1024.0 { format!("{:.0}K", val / 1024.0) } 
+    else { format!("{:.0}", val) }
 }
