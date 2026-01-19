@@ -14,34 +14,28 @@ use std::fs;
 const PADDING: f32 = 30.0;
 const LEFT_AXIS_WIDTH: f32 = 50.0;
 const RIGHT_AXIS_WIDTH: f32 = 180.0; 
-const BOTTOM_LEGEND_HEIGHT: f32 = 100.0;
+const BOTTOM_LEGEND_HEIGHT: f32 = 120.0; // Increased to fit two rows of legend
 
 #[derive(Parser, Debug, Clone, Default)]
 pub struct Cli {
     #[arg(short = 'I', long, default_value_t = 1000)]
     pub interval: u64,
-
     #[arg(short = 'H', long, default_value_t = 60)]
     pub history: usize,
-
     #[arg(short, long)]
     pub net_source: Option<String>,
-
     #[arg(short, long)]
     pub io_source: Option<String>,
-
     #[arg(short, long)]
     pub list: bool,
 }
 
 pub fn main() -> iced::Result {
     let args = Cli::parse();
-    
     if args.list {
         list_system_sources();
         return Ok(());
     }
-
     SystemMonitor::run(Settings {
         antialiasing: true,
         flags: args,
@@ -208,12 +202,9 @@ impl SystemMonitor {
         let total = buffer.len();
         let end = total.saturating_sub(self.scroll_offset);
         let start = end.saturating_sub(self.visible_len);
-        
         let mut view = Vec::new();
         for i in start..end {
-            if let Some(val) = buffer.get(i) {
-                view.push(*val);
-            }
+            if let Some(val) = buffer.get(i) { view.push(*val); }
         }
         view
     }
@@ -236,6 +227,7 @@ impl canvas::Program<Message> for GraphProgram {
             height: bounds.height - (PADDING * 2.0) - BOTTOM_LEGEND_HEIGHT,
         };
 
+        // --- Draw Time Axis ---
         let len = self.cpu.len();
         if len > 1 {
             for i in (0..len).step_by((len / 10).max(1)) {
@@ -249,18 +241,23 @@ impl canvas::Program<Message> for GraphProgram {
             }
         }
 
-        let c_cpu = Color::from_rgb8(255, 80, 80); let c_mem = Color::from_rgb8(80, 255, 80);
-        let c_nd = Color::from_rgb8(0, 255, 255); let c_nu = Color::from_rgb8(50, 100, 255);
-        let c_ir = Color::from_rgb8(150, 255, 50); let c_iw = Color::from_rgb8(255, 180, 0);
+        // --- Colors ---
+        let c_cpu = Color::from_rgb8(255, 80, 80); 
+        let c_mem = Color::from_rgb8(80, 255, 80);
+        let c_nd = Color::from_rgb8(0, 255, 255); 
+        let c_nu = Color::from_rgb8(50, 100, 255);
+        let c_ir = Color::from_rgb8(150, 255, 50); 
+        let c_iw = Color::from_rgb8(255, 180, 0);
 
+        // --- Scales ---
         for i in 0..=4 {
             let y = graph_rect.y + (graph_rect.height * (1.0 - i as f32 / 4.0));
             frame.fill_text(Text { content: format!("{}%", i * 25), position: Point::new(PADDING, y - 7.0), color: Color::WHITE, size: 12.0.into(), ..Text::default() });
         }
-
         let max_n = self.net_down.iter().chain(self.net_up.iter()).fold(1024.0f32, |a, &b| a.max(b));
         let max_i = self.io_read.iter().chain(self.io_write.iter()).fold(1024.0f32, |a, &b| a.max(b));
 
+        // --- Draw Lines ---
         let mut draw_l = |data: &[f32], col: Color, mv: f32| {
             if data.len() < 2 { return; }
             let step = graph_rect.width / (data.len() as f32 - 1.0);
@@ -272,20 +269,30 @@ impl canvas::Program<Message> for GraphProgram {
             }
             frame.stroke(&b.build(), Stroke::default().with_color(col).with_width(2.0));
         };
-
         draw_l(&self.cpu, c_cpu, 100.0); draw_l(&self.mem, c_mem, 100.0);
         draw_l(&self.net_down, c_nd, max_n); draw_l(&self.net_up, c_nu, max_n);
         draw_l(&self.io_read, c_ir, max_i); draw_l(&self.io_write, c_iw, max_i);
 
-        let ly = graph_rect.y + graph_rect.height + 45.0;
+        // --- Legend (Two Rows) ---
+        let lx = graph_rect.x;
+        let ly1 = graph_rect.y + graph_rect.height + 45.0; // Row 1
+        let ly2 = ly1 + 30.0;                             // Row 2
+        let col_w = 200.0; // Space between columns
+
         let mut draw_leg = |txt: String, col: Color, x: f32, y: f32| {
             frame.fill(&Path::rectangle(Point::new(x, y), Size::new(10.0, 10.0)), col);
             frame.fill_text(Text { content: txt, position: Point::new(x + 15.0, y - 2.0), color: Color::WHITE, size: 12.0.into(), ..Text::default() });
         };
-        draw_leg(format!("DN: {}", format_throughput(self.rates[0])), c_nd, graph_rect.x, ly);
-        draw_leg(format!("UP: {}", format_throughput(self.rates[1])), c_nu, graph_rect.x + 150.0, ly);
-        draw_leg(format!("RD: {}", format_throughput(self.rates[2])), c_ir, graph_rect.x + 300.0, ly);
-        draw_leg(format!("WR: {}", format_throughput(self.rates[3])), c_iw, graph_rect.x + 450.0, ly);
+
+        // Row 1
+        draw_leg(format!("CPU: {:.1}%", self.cpu.last().unwrap_or(&0.0)), c_cpu, lx, ly1);
+        draw_leg(format!("Mem: {:.1}%", self.mem.last().unwrap_or(&0.0)), c_mem, lx + col_w, ly1);
+        draw_leg(format!("Net Down: {}", format_throughput(self.rates[0])), c_nd, lx + col_w * 2.0, ly1);
+
+        // Row 2
+        draw_leg(format!("Net Up: {}", format_throughput(self.rates[1])), c_nu, lx, ly2);
+        draw_leg(format!("Disk Read: {}", format_throughput(self.rates[2])), c_ir, lx + col_w, ly2);
+        draw_leg(format!("Disk Write: {}", format_throughput(self.rates[3])), c_iw, lx + col_w * 2.0, ly2);
 
         vec![frame.into_geometry()]
     }
