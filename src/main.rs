@@ -1,27 +1,28 @@
-use iced::widget::canvas::{self, Cache, Canvas, Geometry, Path, Stroke, Text};
-use iced::widget::canvas::path::Builder;
+use clap::Parser;
 use iced::mouse::Cursor;
+use iced::widget::canvas::path::Builder;
+use iced::widget::canvas::{self, Cache, Canvas, Geometry, Path, Stroke, Text};
 use iced::{
-    executor, Application, Color, Command, Element, Length, Point, Rectangle, Settings,
-    Size, Subscription, Theme, time, event, keyboard, Event, window,
+    event, executor, keyboard, time, window, Application, Color, Command, Element, Event, Length,
+    Point, Rectangle, Settings, Size, Subscription, Theme,
 };
 use std::collections::VecDeque;
-use std::time::Duration;
-use clap::Parser;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
+use std::time::Duration;
 
-const PADDING: f32 = 30.0;
-const LEFT_AXIS_WIDTH: f32 = 50.0;
-const RIGHT_AXIS_WIDTH: f32 = 140.0; 
-const BOTTOM_LEGEND_HEIGHT: f32 = 140.0; 
-const COLUMN_GAP: f32 = 100.0; 
+// Layout Constants
+const PADDING: f32 = 20.0;
+const LEFT_AXIS_WIDTH: f32 = 60.0;
+const RIGHT_AXIS_WIDTH: f32 = 80.0;
+const COLUMN_GAP: f32 = 60.0;
+const BOTTOM_LEGEND_HEIGHT: f32 = 120.0;
 
 #[derive(Parser, Debug, Clone, Default)]
 pub struct Cli {
     #[arg(short = 'I', long, default_value_t = 1000)]
     pub interval: u64,
-    #[arg(short = 'H', long, default_value_t = 1200)] 
+    #[arg(short = 'H', long, default_value_t = 1200)]
     pub history: usize,
     #[arg(short, long)]
     pub net_source: Option<String>,
@@ -38,7 +39,7 @@ pub fn main() -> iced::Result {
         return Ok(());
     }
     SystemMonitor::run(Settings {
-        antialiasing: true, 
+        antialiasing: true,
         flags: args,
         ..Settings::default()
     })
@@ -66,14 +67,30 @@ fn list_system_sources() {
 
 #[derive(Debug, Clone, Copy, Default)]
 struct CpuRaw {
-    user: u64, nice: u64, system: u64, idle: u64, iowait: u64, irq: u64, softirq: u64, steal: u64,
+    user: u64,
+    nice: u64,
+    system: u64,
+    idle: u64,
+    iowait: u64,
+    irq: u64,
+    softirq: u64,
+    steal: u64,
 }
 
 impl CpuRaw {
     fn total(&self) -> u64 {
-        self.user + self.nice + self.system + self.idle + self.iowait + self.irq + self.softirq + self.steal
+        self.user
+            + self.nice
+            + self.system
+            + self.idle
+            + self.iowait
+            + self.irq
+            + self.softirq
+            + self.steal
     }
-    fn work(&self) -> u64 { self.total() - self.idle - self.iowait }
+    fn work(&self) -> u64 {
+        self.total() - self.idle - self.iowait
+    }
 }
 
 struct SystemMonitor {
@@ -92,13 +109,9 @@ struct SystemMonitor {
     scroll_offset: usize,
     is_grid_view: bool,
     is_fullscreen: bool,
-    
-    // Feature: Toggle for animation
     animations_enabled: bool,
-    
     grid_cache: Cache,
     line_cache: Cache,
-
     is_visible: bool,
     file_stat: File,
     file_mem: File,
@@ -121,22 +134,21 @@ impl Application for SystemMonitor {
 
     fn new(flags: Cli) -> (Self, Command<Message>) {
         let mut zeroes = VecDeque::new();
-        for _ in 0..flags.history { zeroes.push_back(0.0); }
-        
+        for _ in 0..flags.history {
+            zeroes.push_back(0.0);
+        }
+
         let mut file_stat = File::open("/proc/stat").expect("Failed to open /proc/stat");
-        let mut file_mem = File::open("/proc/meminfo").expect("Failed to open /proc/meminfo");
+        let file_mem = File::open("/proc/meminfo").expect("Failed to open /proc/meminfo");
         let mut file_net = File::open("/proc/net/dev").expect("Failed to open /proc/net/dev");
         let mut file_io = File::open("/proc/diskstats").expect("Failed to open /proc/diskstats");
-        
+
         let mut initial_buffer = String::with_capacity(4096);
 
-        // WARM UP
         read_to_buffer_static(&mut file_stat, &mut initial_buffer);
         let initial_cpu = parse_cpu_stat(&initial_buffer);
-
         read_to_buffer_static(&mut file_net, &mut initial_buffer);
         let initial_net = parse_net_dev(&initial_buffer, &flags.net_source);
-
         read_to_buffer_static(&mut file_io, &mut initial_buffer);
         let initial_io = parse_disk_io(&initial_buffer, &flags.io_source);
 
@@ -147,7 +159,7 @@ impl Application for SystemMonitor {
                 scroll_offset: 0,
                 is_grid_view: false,
                 is_fullscreen: false,
-                animations_enabled: true, // Start with animations ON
+                animations_enabled: true,
                 flags,
                 cpu_hist: zeroes.clone(),
                 mem_hist: zeroes.clone(),
@@ -155,8 +167,8 @@ impl Application for SystemMonitor {
                 net_up_hist: zeroes.clone(),
                 io_read_hist: zeroes.clone(),
                 io_write_hist: zeroes.clone(),
-                last_net: initial_net, 
-                last_io: initial_io,   
+                last_net: initial_net,
+                last_io: initial_io,
                 current_rates: [0.0; 4],
                 grid_cache: Cache::default(),
                 line_cache: Cache::default(),
@@ -171,31 +183,40 @@ impl Application for SystemMonitor {
         )
     }
 
-    fn title(&self) -> String { "System Monitor".into() }
+    fn title(&self) -> String {
+        "System Monitor".into()
+    }
 
     fn update(&mut self, message: Message) -> Command<Message> {
         match message {
             Message::Tick => {
                 let interval_sec = self.flags.interval as f32 / 1000.0;
 
-                // --- DATA COLLECTION (Always runs, even if 'frozen') ---
-                
-                // CPU
                 read_to_buffer_static(&mut self.file_stat, &mut self.read_buffer);
                 let current_cpu = parse_cpu_stat(&self.read_buffer);
                 let diff_total = current_cpu.total().saturating_sub(self.last_cpu.total());
-                let diff_work = current_cpu.work().saturating_sub(self.last_cpu.work());
-                let usage = if diff_total == 0 { 0.0 } else { (diff_work as f32 / diff_total as f32) * 100.0 };
+                let usage = if diff_total == 0 {
+                    0.0
+                } else {
+                    (current_cpu.work().saturating_sub(self.last_cpu.work()) as f32
+                        / diff_total as f32)
+                        * 100.0
+                };
                 self.last_cpu = current_cpu;
                 Self::push_hist(&mut self.cpu_hist, usage, self.flags.history);
 
-                // MEM
                 read_to_buffer_static(&mut self.file_mem, &mut self.read_buffer);
                 let (total_m, avail_m) = parse_mem_info(&self.read_buffer);
-                let mem_usage = if total_m > 0 { (total_m.saturating_sub(avail_m) as f32 / total_m as f32) * 100.0 } else { 0.0 };
-                Self::push_hist(&mut self.mem_hist, mem_usage, self.flags.history);
+                Self::push_hist(
+                    &mut self.mem_hist,
+                    if total_m > 0 {
+                        (total_m.saturating_sub(avail_m) as f32 / total_m as f32) * 100.0
+                    } else {
+                        0.0
+                    },
+                    self.flags.history,
+                );
 
-                // NET
                 read_to_buffer_static(&mut self.file_net, &mut self.read_buffer);
                 let (rx, tx) = parse_net_dev(&self.read_buffer, &self.flags.net_source);
                 let rx_rate = (rx.saturating_sub(self.last_net.0) as f32) / interval_sec;
@@ -203,9 +224,9 @@ impl Application for SystemMonitor {
                 Self::push_hist(&mut self.net_down_hist, rx_rate, self.flags.history);
                 Self::push_hist(&mut self.net_up_hist, tx_rate, self.flags.history);
                 self.last_net = (rx, tx);
-                self.current_rates[0] = rx_rate; self.current_rates[1] = tx_rate;
+                self.current_rates[0] = rx_rate;
+                self.current_rates[1] = tx_rate;
 
-                // IO
                 read_to_buffer_static(&mut self.file_io, &mut self.read_buffer);
                 let (rb, wb) = parse_disk_io(&self.read_buffer, &self.flags.io_source);
                 let r_rate = (rb.saturating_sub(self.last_io.0) as f32) / interval_sec;
@@ -213,61 +234,80 @@ impl Application for SystemMonitor {
                 Self::push_hist(&mut self.io_read_hist, r_rate, self.flags.history);
                 Self::push_hist(&mut self.io_write_hist, w_rate, self.flags.history);
                 self.last_io = (rb, wb);
-                self.current_rates[2] = r_rate; self.current_rates[3] = w_rate;
+                self.current_rates[2] = r_rate;
+                self.current_rates[3] = w_rate;
 
-                // --- RENDERING CONTROL ---
                 if self.is_visible && self.animations_enabled {
-                    // Only invalidate the cache if we want to see updates.
-                    // If animations_enabled is false, we skip this, and the Canvas 
-                    // simply re-uses the old geometry (Freezing the visual graph).
                     self.line_cache.clear();
                 }
             }
-            Message::EventOccurred(Event::Window(_, window_event)) => {
-                match window_event {
-                    window::Event::Focused | window::Event::Moved { .. } | window::Event::Resized { .. } => {
-                        self.is_visible = true;
-                        self.grid_cache.clear();
-                        if self.animations_enabled {
-                            self.line_cache.clear();
-                        }
+            Message::EventOccurred(Event::Window(_, window_event)) => match window_event {
+                window::Event::Focused
+                | window::Event::Moved { .. }
+                | window::Event::Resized { .. } => {
+                    self.is_visible = true;
+                    self.grid_cache.clear();
+                    if self.animations_enabled {
+                        self.line_cache.clear();
                     }
-                    _ => {}
                 }
-            }
-            Message::EventOccurred(Event::Keyboard(keyboard::Event::KeyPressed { key, .. })) => {
+                _ => {}
+            },
+            Message::EventOccurred(Event::Keyboard(keyboard::Event::KeyPressed {
+                key, ..
+            })) => {
                 let mut needs_clear = false;
                 match key.as_ref() {
-                    keyboard::Key::Character("q") | keyboard::Key::Character("Q") => return window::close(window::Id::MAIN),
+                    keyboard::Key::Character("q") | keyboard::Key::Character("Q") => {
+                        return window::close(window::Id::MAIN)
+                    }
                     keyboard::Key::Character("s") | keyboard::Key::Character("S") => {
                         self.is_grid_view = !self.is_grid_view;
-                        needs_clear = true; 
+                        needs_clear = true;
                     }
                     keyboard::Key::Character("a") | keyboard::Key::Character("A") => {
                         self.animations_enabled = !self.animations_enabled;
-                        // If we just turned it ON, we must clear immediately to show missed data.
-                        if self.animations_enabled { needs_clear = true; }
+                        if self.animations_enabled {
+                            needs_clear = true;
+                        }
                     }
                     keyboard::Key::Character("f") | keyboard::Key::Character("F") => {
                         self.is_fullscreen = !self.is_fullscreen;
-                        needs_clear = true;
-                        return window::change_mode(window::Id::MAIN, if self.is_fullscreen { window::Mode::Fullscreen } else { window::Mode::Windowed });
+                        self.grid_cache.clear();
+                        self.line_cache.clear();
+                        return window::change_mode(
+                            window::Id::MAIN,
+                            if self.is_fullscreen {
+                                window::Mode::Fullscreen
+                            } else {
+                                window::Mode::Windowed
+                            },
+                        );
                     }
-                    keyboard::Key::Character("=") => { self.visible_len = (self.visible_len / 2).max(10); needs_clear = true; }
-                    keyboard::Key::Character("-") => { self.visible_len = (self.visible_len * 2).min(self.flags.history); needs_clear = true; }
+                    keyboard::Key::Character("=") => {
+                        self.visible_len = (self.visible_len / 2).max(10);
+                        needs_clear = true;
+                    }
+                    keyboard::Key::Character("-") => {
+                        self.visible_len = (self.visible_len * 2).min(self.flags.history);
+                        needs_clear = true;
+                    }
                     keyboard::Key::Named(keyboard::key::Named::ArrowLeft) => {
-                        self.scroll_offset = (self.scroll_offset + (self.visible_len/10).max(1)).min(self.flags.history - self.visible_len);
-                        needs_clear = true; 
+                        self.scroll_offset = (self.scroll_offset + (self.visible_len / 10).max(1))
+                            .min(self.flags.history - self.visible_len);
+                        needs_clear = true;
                     }
                     keyboard::Key::Named(keyboard::key::Named::ArrowRight) => {
-                        self.scroll_offset = self.scroll_offset.saturating_sub((self.visible_len/10).max(1));
+                        self.scroll_offset = self
+                            .scroll_offset
+                            .saturating_sub((self.visible_len / 10).max(1));
                         needs_clear = true;
                     }
                     _ => {}
                 }
-                if needs_clear && self.is_visible { 
+                if needs_clear && self.is_visible {
                     self.grid_cache.clear();
-                    self.line_cache.clear(); 
+                    self.line_cache.clear();
                 }
             }
             _ => {}
@@ -292,7 +332,9 @@ impl Application for SystemMonitor {
             line_cache: &self.line_cache,
             animations_enabled: self.animations_enabled,
         })
-        .width(Length::Fill).height(Length::Fill).into()
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -306,7 +348,9 @@ impl Application for SystemMonitor {
 impl SystemMonitor {
     fn push_hist(buffer: &mut VecDeque<f32>, value: f32, max: usize) {
         buffer.push_back(value);
-        if buffer.len() > max { buffer.pop_front(); }
+        if buffer.len() > max {
+            buffer.pop_front();
+        }
     }
 }
 
@@ -318,13 +362,17 @@ fn read_to_buffer_static(file: &mut File, buffer: &mut String) {
 
 fn parse_cpu_stat(content: &str) -> CpuRaw {
     if let Some(line) = content.lines().next() {
-        let parts: Vec<&str> = line.split_whitespace().skip(1).collect();
-        if parts.len() >= 8 {
+        let p: Vec<&str> = line.split_whitespace().skip(1).collect();
+        if p.len() >= 8 {
             return CpuRaw {
-                user: parts[0].parse().unwrap_or(0), nice: parts[1].parse().unwrap_or(0),
-                system: parts[2].parse().unwrap_or(0), idle: parts[3].parse().unwrap_or(0),
-                iowait: parts[4].parse().unwrap_or(0), irq: parts[5].parse().unwrap_or(0),
-                softirq: parts[6].parse().unwrap_or(0), steal: parts[7].parse().unwrap_or(0),
+                user: p[0].parse().unwrap_or(0),
+                nice: p[1].parse().unwrap_or(0),
+                system: p[2].parse().unwrap_or(0),
+                idle: p[3].parse().unwrap_or(0),
+                iowait: p[4].parse().unwrap_or(0),
+                irq: p[5].parse().unwrap_or(0),
+                softirq: p[6].parse().unwrap_or(0),
+                steal: p[7].parse().unwrap_or(0),
             };
         }
     }
@@ -334,12 +382,22 @@ fn parse_cpu_stat(content: &str) -> CpuRaw {
 fn parse_mem_info(content: &str) -> (u64, u64) {
     let (mut t, mut a) = (0, 0);
     for line in content.lines() {
-        if line.starts_with("MemTotal:") { t = line.split_whitespace().nth(1).and_then(|v| v.parse().ok()).unwrap_or(0); }
-        else if line.starts_with("MemAvailable:") { a = line.split_whitespace().nth(1).and_then(|v| v.parse().ok()).unwrap_or(0); }
+        if line.starts_with("MemTotal:") {
+            t = line
+                .split_whitespace()
+                .nth(1)
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+        } else if line.starts_with("MemAvailable:") {
+            a = line
+                .split_whitespace()
+                .nth(1)
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+        }
     }
     (t, a)
 }
-
 fn parse_net_dev(content: &str, target: &Option<String>) -> (u64, u64) {
     let (mut rx, mut tx) = (0, 0);
     for line in content.lines().skip(2) {
@@ -355,27 +413,29 @@ fn parse_net_dev(content: &str, target: &Option<String>) -> (u64, u64) {
     }
     (rx, tx)
 }
-
 fn parse_disk_io(content: &str, target: &Option<String>) -> (u64, u64) {
     for line in content.lines() {
         let p: Vec<&str> = line.split_whitespace().collect();
         if p.len() >= 14 && target.as_ref().map_or(true, |t| p[2].contains(t)) {
-            return (p[5].parse::<u64>().unwrap_or(0) * 512, p[9].parse::<u64>().unwrap_or(0) * 512);
+            return (
+                p[5].parse::<u64>().unwrap_or(0) * 512,
+                p[9].parse::<u64>().unwrap_or(0) * 512,
+            );
         }
     }
     (0, 0)
 }
 
 struct GraphProgram<'a> {
-    cpu: &'a VecDeque<f32>, 
-    mem: &'a VecDeque<f32>, 
-    net_down: &'a VecDeque<f32>, 
+    cpu: &'a VecDeque<f32>,
+    mem: &'a VecDeque<f32>,
+    net_down: &'a VecDeque<f32>,
     net_up: &'a VecDeque<f32>,
-    io_read: &'a VecDeque<f32>, 
-    io_write: &'a VecDeque<f32>, 
-    rates: [f32; 4], 
-    interval: u64, 
-    scroll_offset: usize, 
+    io_read: &'a VecDeque<f32>,
+    io_write: &'a VecDeque<f32>,
+    rates: [f32; 4],
+    interval: u64,
+    scroll_offset: usize,
     is_grid_view: bool,
     visible_len: usize,
     grid_cache: &'a Cache,
@@ -385,181 +445,295 @@ struct GraphProgram<'a> {
 
 impl<'a> canvas::Program<Message> for GraphProgram<'a> {
     type State = ();
-    
-    fn draw(&self, _st: &Self::State, renderer: &iced::Renderer, _th: &Theme, bounds: Rectangle, _cu: Cursor) -> Vec<Geometry> {
-        let c_cpu = Color::from_rgb8(255, 80, 80);   
-        let c_mem = Color::from_rgb8(208, 128, 255); 
-        let c_nd = Color::from_rgb8(0, 255, 255);    
-        let c_nu = Color::from_rgb8(50, 100, 255);   
-        let c_ir = Color::from_rgb8(255, 255, 0);    
+    fn draw(
+        &self,
+        _st: &Self::State,
+        renderer: &iced::Renderer,
+        _th: &Theme,
+        bounds: Rectangle,
+        _cu: Cursor,
+    ) -> Vec<Geometry> {
+        let c_cpu = Color::from_rgb8(255, 80, 80);
+        let c_mem = Color::from_rgb8(208, 128, 255);
+        let c_nd = Color::from_rgb8(0, 255, 255);
+        let c_nu = Color::from_rgb8(50, 100, 255);
+        let c_ir = Color::from_rgb8(255, 255, 0);
         let c_iw = Color::from_rgb8(255, 180, 0);
-        let c_time = Color::from_rgb(0.4, 0.4, 0.4);
 
-        let max_n = self.net_down.iter().chain(self.net_up.iter()).fold(1024.0f32, |a, &b| a.max(b)) * 1.1;
-        let max_i = self.io_read.iter().chain(self.io_write.iter()).fold(1024.0f32, |a, &b| a.max(b)) * 1.1;
+        let max_n = self
+            .net_down
+            .iter()
+            .chain(self.net_up.iter())
+            .fold(1024.0f32, |a, &b| a.max(b))
+            * 1.1;
+        let max_i = self
+            .io_read
+            .iter()
+            .chain(self.io_write.iter())
+            .fold(1024.0f32, |a, &b| a.max(b))
+            * 1.1;
 
         let mut grid_layout = Vec::new();
-        
         if self.is_grid_view {
-            let cell_w = (bounds.width - (PADDING * 2.0) - (LEFT_AXIS_WIDTH + RIGHT_AXIS_WIDTH) - COLUMN_GAP) / 2.0;
-            let cell_h = (bounds.height - BOTTOM_LEGEND_HEIGHT - PADDING * 4.0) / 2.0;
-            
-            grid_layout.push((Rectangle { x: PADDING + LEFT_AXIS_WIDTH, y: PADDING + 45.0, width: cell_w, height: cell_h }, "CPU (%)", vec![(true, 100.0, c_cpu, 0.0)]));
-            grid_layout.push((Rectangle { x: PADDING + LEFT_AXIS_WIDTH + cell_w + COLUMN_GAP + RIGHT_AXIS_WIDTH, y: PADDING + 45.0, width: cell_w, height: cell_h }, "RAM (%)", vec![(true, 100.0, c_mem, 0.0)]));
-            grid_layout.push((Rectangle { x: PADDING + LEFT_AXIS_WIDTH, y: PADDING * 2.5 + cell_h + 45.0, width: cell_w, height: cell_h }, "NETWORK", vec![(false, max_n, c_nd, 0.0)]));
-            grid_layout.push((Rectangle { x: PADDING + LEFT_AXIS_WIDTH + cell_w + COLUMN_GAP + RIGHT_AXIS_WIDTH, y: PADDING * 2.5 + cell_h + 45.0, width: cell_w, height: cell_h }, "DISK IO", vec![(false, max_i, c_ir, 0.0)]));
+            let usable_w =
+                bounds.width - (PADDING * 2.0) - LEFT_AXIS_WIDTH - COLUMN_GAP - RIGHT_AXIS_WIDTH;
+            let cell_w = usable_w / 2.0;
+            let cell_h = (bounds.height - BOTTOM_LEGEND_HEIGHT - PADDING * 3.0) / 2.0;
+
+            grid_layout.push((
+                Rectangle {
+                    x: PADDING + LEFT_AXIS_WIDTH,
+                    y: PADDING,
+                    width: cell_w,
+                    height: cell_h,
+                },
+                "CPU (%)",
+                vec![(true, 100.0, c_cpu, 0.0)],
+            ));
+            grid_layout.push((
+                Rectangle {
+                    x: PADDING + LEFT_AXIS_WIDTH,
+                    y: PADDING * 2.0 + cell_h,
+                    width: cell_w,
+                    height: cell_h,
+                },
+                "NETWORK",
+                vec![(true, max_n, c_nd, 0.0)],
+            ));
+
+            let right_x = PADDING + LEFT_AXIS_WIDTH + cell_w + COLUMN_GAP;
+            grid_layout.push((
+                Rectangle {
+                    x: right_x,
+                    y: PADDING,
+                    width: cell_w,
+                    height: cell_h,
+                },
+                "RAM (%)",
+                vec![(true, 100.0, c_mem, 0.0)],
+            ));
+            grid_layout.push((
+                Rectangle {
+                    x: right_x,
+                    y: PADDING * 2.0 + cell_h,
+                    width: cell_w,
+                    height: cell_h,
+                },
+                "DISK IO",
+                vec![(false, max_i, c_ir, 0.0)],
+            ));
         } else {
-            let graph_rect = Rectangle { 
-                x: PADDING + LEFT_AXIS_WIDTH, 
-                y: PADDING + 30.0, 
-                width: bounds.width - (PADDING * 2.0) - LEFT_AXIS_WIDTH - (RIGHT_AXIS_WIDTH * 1.5), 
-                height: bounds.height - (PADDING * 2.0) - BOTTOM_LEGEND_HEIGHT 
+            let graph_rect = Rectangle {
+                x: PADDING + LEFT_AXIS_WIDTH,
+                y: PADDING,
+                width: bounds.width - (PADDING * 2.0) - LEFT_AXIS_WIDTH - RIGHT_AXIS_WIDTH,
+                height: bounds.height - (PADDING * 2.0) - BOTTOM_LEGEND_HEIGHT,
             };
-            grid_layout.push((graph_rect, "", vec![
-                (true, 100.0, Color::WHITE, 0.0), 
-                (false, max_n, c_nd, 0.0), 
-                (false, max_i, c_ir, 65.0), 
-            ]));
+            grid_layout.push((
+                graph_rect,
+                "",
+                vec![
+                    (true, 100.0, Color::WHITE, 0.0),
+                    (false, max_n, c_nd, 0.0),
+                    (false, max_i, c_ir, 65.0),
+                ],
+            ));
         }
 
-        // --- LAYER 1: GRID (Cached) ---
         let grid_geom = self.grid_cache.draw(renderer, bounds.size(), |frame| {
-             frame.fill(&Path::rectangle(Point::ORIGIN, frame.size()), Color::from_rgb8(15, 15, 20));
-             
-             for (rect, title, axes) in &grid_layout {
+            frame.fill(
+                &Path::rectangle(Point::ORIGIN, frame.size()),
+                Color::from_rgb8(15, 15, 20),
+            );
+            for (rect, title, axes) in &grid_layout {
+                frame.stroke(
+                    &Path::rectangle(Point::new(rect.x, rect.y), rect.size()),
+                    Stroke::default().with_color(Color::from_rgb8(30, 30, 35)),
+                );
                 if !title.is_empty() {
-                    frame.fill_text(Text { content: title.to_string(), position: Point::new(rect.x, rect.y - 35.0), color: Color::WHITE, size: 14.0.into(), ..Text::default() });
+                    frame.fill_text(Text {
+                        content: title.to_string(),
+                        position: Point::new(rect.x + 10.0, rect.y + 10.0),
+                        color: Color::WHITE,
+                        size: 13.0.into(),
+                        ..Text::default()
+                    });
                 }
                 for i in 0..=4 {
                     let y = rect.y + (rect.height * (1.0 - i as f32 / 4.0));
-                    frame.stroke(&Path::line(Point::new(rect.x, y), Point::new(rect.x + rect.width, y)), Stroke::default().with_color(Color::from_rgb8(25, 25, 30)));
+                    frame.stroke(
+                        &Path::line(Point::new(rect.x, y), Point::new(rect.x + rect.width, y)),
+                        Stroke::default().with_color(Color::from_rgb8(25, 25, 30)),
+                    );
                     for (is_left, max_val, col, offset) in axes {
-                        let val = (i as f32 / 4.0) * max_val;
-                        let txt = if *max_val == 100.0 { format!("{}%", i * 25) } else { format_short_unit(val) };
-                        let x_pos = if *is_left { rect.x - 45.0 - offset } else { rect.x + rect.width + 10.0 + offset };
-                        frame.fill_text(Text { content: txt, position: Point::new(x_pos, y - 7.0), color: *col, size: 10.0.into(), ..Text::default() });
+                        let txt = if *max_val == 100.0 {
+                            format!("{}%", i * 25)
+                        } else {
+                            format_short_unit((i as f32 / 4.0) * max_val)
+                        };
+                        let x_pos = if *is_left {
+                            rect.x - 55.0 - offset
+                        } else {
+                            rect.x + rect.width + 8.0 + offset
+                        };
+                        frame.fill_text(Text {
+                            content: txt,
+                            position: Point::new(x_pos, y - 7.0),
+                            color: *col,
+                            size: 10.0.into(),
+                            ..Text::default()
+                        });
                     }
                 }
-                let step_count = 5;
-                for i in 0..=step_count {
-                    let idx = (i * (self.visible_len - 1)) / step_count;
-                    let x = rect.x + (idx as f32 * (rect.width / (self.visible_len as f32 - 1.0)));
-                    let secs_ago = ((self.visible_len - 1 - idx) as u64 * self.interval) / 1000;
-                     frame.fill_text(Text { 
-                        content: format!("-{}s", secs_ago), 
-                        position: Point::new(x - 10.0, rect.y + rect.height + 10.0), 
-                        color: c_time, 
-                        size: 10.0.into(), 
-                        ..Text::default() 
-                    });
-                }
-             }
-
-            // Legend Labels
+            }
             let lx = PADDING + LEFT_AXIS_WIDTH;
-            let ly1 = bounds.height - BOTTOM_LEGEND_HEIGHT + 70.0;
+            let ly1 = bounds.height - BOTTOM_LEGEND_HEIGHT + 40.0;
             let col_w = (bounds.width - (PADDING * 2.0)) / 3.0;
-            let mut draw_leg = |txt: String, col: Color, x: f32, y: f32| {
-                frame.fill(&Path::rectangle(Point::new(x, y), Size::new(10.0, 10.0)), col);
-                frame.fill_text(Text { content: txt, position: Point::new(x + 15.0, y - 2.0), color: Color::WHITE, size: 12.0.into(), ..Text::default() });
+            let mut draw_leg = |t: String, c: Color, x: f32, y: f32| {
+                frame.fill(&Path::rectangle(Point::new(x, y), Size::new(10.0, 10.0)), c);
+                frame.fill_text(Text {
+                    content: t,
+                    position: Point::new(x + 15.0, y - 2.0),
+                    color: Color::WHITE,
+                    size: 12.0.into(),
+                    ..Text::default()
+                });
             };
             draw_leg("CPU".into(), c_cpu, lx, ly1);
             draw_leg("Mem".into(), c_mem, lx + col_w, ly1);
             draw_leg("Net Down".into(), c_nd, lx + col_w * 2.0, ly1);
-            draw_leg("Net Up".into(), c_nu, lx, ly1 + 30.0);
-            draw_leg("Disk Read".into(), c_ir, lx + col_w, ly1 + 30.0);
-            draw_leg("Disk Write".into(), c_iw, lx + col_w * 2.0, ly1 + 30.0);
-            
-            // Paused Indicator
+            draw_leg("Net Up".into(), c_nu, lx, ly1 + 25.0);
+            draw_leg("Disk Read".into(), c_ir, lx + col_w, ly1 + 25.0);
+            draw_leg("Disk Write".into(), c_iw, lx + col_w * 2.0, ly1 + 25.0);
             if !self.animations_enabled {
-                frame.fill_text(Text { 
-                    content: "PAUSED".into(), 
-                    position: Point::new(bounds.width - 100.0, 10.0), 
-                    color: Color::from_rgb(1.0, 0.5, 0.0), 
-                    size: 20.0.into(), 
-                    ..Text::default() 
+                frame.fill_text(Text {
+                    content: "PAUSED".into(),
+                    position: Point::new(bounds.width - 80.0, 10.0),
+                    color: Color::from_rgb(1.0, 0.5, 0.0),
+                    size: 16.0.into(),
+                    ..Text::default()
                 });
             }
         });
 
-        // --- LAYER 2: DYNAMIC LINES (Cached, cleared on tick unless frozen) ---
         let line_geom = self.line_cache.draw(renderer, bounds.size(), |frame| {
-             let get_slice = |buffer: &VecDeque<f32>| -> Vec<f32> {
-                let total = buffer.len();
-                let end = total.saturating_sub(self.scroll_offset);
+            let get_slice = |b: &VecDeque<f32>| -> Vec<f32> {
+                let end = b.len().saturating_sub(self.scroll_offset);
                 let start = end.saturating_sub(self.visible_len);
-                buffer.iter().skip(start).take(end - start).cloned().collect()
-             };
-
-             let d_cpu = get_slice(self.cpu);
-             let d_mem = get_slice(self.mem);
-             let d_nd = get_slice(self.net_down);
-             let d_nu = get_slice(self.net_up);
-             let d_ir = get_slice(self.io_read);
-             let d_iw = get_slice(self.io_write);
-
-             let mut draw_graph_lines = |rect: Rectangle, data: Vec<(&Vec<f32>, Color, f32)>| {
-                for (hist, col, mv) in data {
-                    if hist.len() < 2 { continue; }
-                    if hist.iter().all(|&x| x < 0.001) { continue; }
-
-                    let step = rect.width / (hist.len() as f32 - 1.0);
-                    let mut b = Builder::new();
-                    let h_factor = rect.height;
-                    let y_base = rect.y + rect.height;
-
-                    for (i, &v) in hist.iter().enumerate() {
-                        let ratio = (v / mv).min(1.0).max(0.0); 
-                        let y = y_base - (ratio * h_factor);
-                        let x = rect.x + i as f32 * step;
-                        if i == 0 { b.move_to(Point::new(x, y)); } else { b.line_to(Point::new(x, y)); }
-                    }
-                    frame.stroke(&b.build(), Stroke::default().with_color(col).with_width(2.0));
-                }
-             };
-
-             if self.is_grid_view {
-                draw_graph_lines(grid_layout[0].0, vec![(&d_cpu, c_cpu, 100.0)]);
-                draw_graph_lines(grid_layout[1].0, vec![(&d_mem, c_mem, 100.0)]);
-                draw_graph_lines(grid_layout[2].0, vec![(&d_nd, c_nd, max_n), (&d_nu, c_nu, max_n)]);
-                draw_graph_lines(grid_layout[3].0, vec![(&d_ir, c_ir, max_i), (&d_iw, c_iw, max_i)]);
-             } else {
-                draw_graph_lines(grid_layout[0].0, vec![
-                    (&d_cpu, c_cpu, 100.0), (&d_mem, c_mem, 100.0), 
-                    (&d_nd, c_nd, max_n), (&d_nu, c_nu, max_n), 
-                    (&d_ir, c_ir, max_i), (&d_iw, c_iw, max_i)
-                ]);
-             }
-
-            // Dynamic Values
-            let lx = PADDING + LEFT_AXIS_WIDTH;
-            let ly1 = bounds.height - BOTTOM_LEGEND_HEIGHT + 70.0;
-            let col_w = (bounds.width - (PADDING * 2.0)) / 3.0;
-            let mut draw_val = |txt: String, x: f32, y: f32| {
-                frame.fill_text(Text { content: txt, position: Point::new(x + 80.0, y - 2.0), color: Color::WHITE, size: 12.0.into(), ..Text::default() });
+                b.iter().skip(start).take(end - start).cloned().collect()
             };
-
+            let (d_cpu, d_mem, d_nd, d_nu, d_ir, d_iw) = (
+                get_slice(self.cpu),
+                get_slice(self.mem),
+                get_slice(self.net_down),
+                get_slice(self.net_up),
+                get_slice(self.io_read),
+                get_slice(self.io_write),
+            );
+            let mut draw_lines = |r: Rectangle, data: Vec<(&Vec<f32>, Color, f32)>| {
+                for (h, c, mv) in data {
+                    if h.len() < 2 {
+                        continue;
+                    }
+                    let step = r.width / (h.len() as f32 - 1.0);
+                    let mut b = Builder::new();
+                    for (i, &v) in h.iter().enumerate() {
+                        let y = (r.y + r.height) - ((v / mv).min(1.0).max(0.0) * r.height);
+                        let x = r.x + i as f32 * step;
+                        if i == 0 {
+                            b.move_to(Point::new(x, y));
+                        } else {
+                            b.line_to(Point::new(x, y));
+                        }
+                    }
+                    frame.stroke(&b.build(), Stroke::default().with_color(c).with_width(1.8));
+                }
+            };
+            if self.is_grid_view {
+                draw_lines(grid_layout[0].0, vec![(&d_cpu, c_cpu, 100.0)]);
+                draw_lines(grid_layout[2].0, vec![(&d_mem, c_mem, 100.0)]);
+                draw_lines(
+                    grid_layout[1].0,
+                    vec![(&d_nd, c_nd, max_n), (&d_nu, c_nu, max_n)],
+                );
+                draw_lines(
+                    grid_layout[3].0,
+                    vec![(&d_ir, c_ir, max_i), (&d_iw, c_iw, max_i)],
+                );
+            } else {
+                draw_lines(
+                    grid_layout[0].0,
+                    vec![
+                        (&d_cpu, c_cpu, 100.0),
+                        (&d_mem, c_mem, 100.0),
+                        (&d_nd, c_nd, max_n),
+                        (&d_nu, c_nu, max_n),
+                        (&d_ir, c_ir, max_i),
+                        (&d_iw, c_iw, max_i),
+                    ],
+                );
+            }
+            let lx = PADDING + LEFT_AXIS_WIDTH;
+            let ly1 = bounds.height - BOTTOM_LEGEND_HEIGHT + 40.0;
+            let col_w = (bounds.width - (PADDING * 2.0)) / 3.0;
+            let mut draw_val = |t: String, x: f32, y: f32| {
+                frame.fill_text(Text {
+                    content: t,
+                    position: Point::new(x + 80.0, y - 2.0),
+                    color: Color::WHITE,
+                    size: 12.0.into(),
+                    ..Text::default()
+                });
+            };
             draw_val(format!("{:.1}%", self.cpu.back().unwrap_or(&0.0)), lx, ly1);
-            draw_val(format!("{:.1}%", self.mem.back().unwrap_or(&0.0)), lx + col_w, ly1);
-            draw_val(format_throughput(self.rates[0]), lx + col_w * 2.0, ly1);
-            draw_val(format_throughput(self.rates[1]), lx, ly1 + 30.0);
-            draw_val(format_throughput(self.rates[2]), lx + col_w, ly1 + 30.0);
-            draw_val(format_throughput(self.rates[3]), lx + col_w * 2.0, ly1 + 30.0);
+            draw_val(
+                format!("{:.1}%", self.mem.back().unwrap_or(&0.0)),
+                lx + col_w,
+                ly1,
+            );
+            draw_val(
+                format_throughput(*self.rates.get(0).unwrap_or(&0.0)),
+                lx + col_w * 2.0,
+                ly1,
+            );
+            draw_val(
+                format_throughput(*self.rates.get(1).unwrap_or(&0.0)),
+                lx,
+                ly1 + 25.0,
+            );
+            draw_val(
+                format_throughput(*self.rates.get(2).unwrap_or(&0.0)),
+                lx + col_w,
+                ly1 + 25.0,
+            );
+            draw_val(
+                format_throughput(*self.rates.get(3).unwrap_or(&0.0)),
+                lx + col_w * 2.0,
+                ly1 + 25.0,
+            );
         });
-
         vec![grid_geom, line_geom]
     }
 }
-
 fn format_throughput(b: f32) -> String {
-    if b >= 1073741824.0 { format!("{:.1}GB/s", b / 1073741824.0) }
-    else if b >= 1048576.0 { format!("{:.1}MB/s", b / 1048576.0) } 
-    else if b >= 1024.0 { format!("{:.1}KB/s", b / 1024.0) } 
-    else { format!("{:.0}B/s", b) }
+    if b >= 1073741824.0 {
+        format!("{:.1}GB/s", b / 1073741824.0)
+    } else if b >= 1048576.0 {
+        format!("{:.1}MB/s", b / 1048576.0)
+    } else if b >= 1024.0 {
+        format!("{:.1}KB/s", b / 1024.0)
+    } else {
+        format!("{:.0}B/s", b)
+    }
 }
-fn format_short_unit(val: f32) -> String {
-    if val >= 1073741824.0 { format!("{:.1}G", val / 1073741824.0) }
-    else if val >= 1048576.0 { format!("{:.1}M", val / 1048576.0) } 
-    else if val >= 1024.0 { format!("{:.0}K", val / 1024.0) } 
-    else { format!("{:.0}", val) }
+fn format_short_unit(v: f32) -> String {
+    if v >= 1073741824.0 {
+        format!("{:.1}G", v / 1073741824.0)
+    } else if v >= 1048576.0 {
+        format!("{:.1}M", v / 1048576.0)
+    } else if v >= 1024.0 {
+        format!("{:.0}K", v / 1024.0)
+    } else {
+        format!("{:.0}", v)
+    }
 }
