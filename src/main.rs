@@ -105,6 +105,11 @@ struct SystemMonitor {
     last_net: (u64, u64),
     last_io: (u64, u64),
     current_rates: [f32; 4],
+    
+    // Scaling state
+    net_scale: f32,
+    io_scale: f32,
+
     visible_len: usize,
     scroll_offset: usize,
     is_grid_view: bool,
@@ -170,6 +175,8 @@ impl Application for SystemMonitor {
                 last_net: initial_net,
                 last_io: initial_io,
                 current_rates: [0.0; 4],
+                net_scale: 1024.0, // Initial default scale
+                io_scale: 1024.0,  // Initial default scale
                 grid_cache: Cache::default(),
                 line_cache: Cache::default(),
                 is_visible: true,
@@ -237,8 +244,21 @@ impl Application for SystemMonitor {
                 self.current_rates[2] = r_rate;
                 self.current_rates[3] = w_rate;
 
+                // --- Adaptive Scaling Logic ---
+                // We calculate the max of the *visible* data to determine if we need to rescale
+                let max_visible_net = self.get_visible_max(&self.net_down_hist)
+                    .max(self.get_visible_max(&self.net_up_hist));
+                self.net_scale = Self::update_scale(self.net_scale, max_visible_net);
+
+                let max_visible_io = self.get_visible_max(&self.io_read_hist)
+                    .max(self.get_visible_max(&self.io_write_hist));
+                self.io_scale = Self::update_scale(self.io_scale, max_visible_io);
+                // ------------------------------
+
                 if self.is_visible && self.animations_enabled {
                     self.line_cache.clear();
+                    // Grid cache needs clearing now because scales might change
+                    self.grid_cache.clear();
                 }
             }
             Message::EventOccurred(Event::Window(_, window_event)) => match window_event {
@@ -324,6 +344,8 @@ impl Application for SystemMonitor {
             io_read: &self.io_read_hist,
             io_write: &self.io_write_hist,
             rates: self.current_rates,
+            net_scale: self.net_scale,
+            io_scale: self.io_scale,
             interval: self.flags.interval,
             scroll_offset: self.scroll_offset,
             is_grid_view: self.is_grid_view,
@@ -351,6 +373,31 @@ impl SystemMonitor {
         if buffer.len() > max {
             buffer.pop_front();
         }
+    }
+
+    // Helper to get the max value of the currently displayed history slice
+    fn get_visible_max(&self, buffer: &VecDeque<f32>) -> f32 {
+        let end = buffer.len().saturating_sub(self.scroll_offset);
+        let start = end.saturating_sub(self.visible_len);
+        buffer.iter()
+            .skip(start)
+            .take(end - start)
+            .fold(0.0, |a, &b| a.max(b))
+    }
+
+    // Logic for hysteresis scaling
+    fn update_scale(current_scale: f32, current_max: f32) -> f32 {
+        let target = current_max * 1.1; // Add 10% headroom
+        // If data exceeds current scale, expand immediately
+        if target > current_scale {
+            return target.max(1024.0);
+        }
+        // If data is significantly smaller (less than 70% of current scale), shrink
+        if target < current_scale * 0.7 {
+            return target.max(1024.0);
+        }
+        // Otherwise maintain scale to avoid jitter
+        current_scale
     }
 }
 
@@ -434,6 +481,8 @@ struct GraphProgram<'a> {
     io_read: &'a VecDeque<f32>,
     io_write: &'a VecDeque<f32>,
     rates: [f32; 4],
+    net_scale: f32, // Passed from State
+    io_scale: f32,  // Passed from State
     interval: u64,
     scroll_offset: usize,
     is_grid_view: bool,
@@ -460,18 +509,9 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
         let c_ir = Color::from_rgb8(255, 255, 0);
         let c_iw = Color::from_rgb8(255, 180, 0);
 
-        let max_n = self
-            .net_down
-            .iter()
-            .chain(self.net_up.iter())
-            .fold(1024.0f32, |a, &b| a.max(b))
-            * 1.1;
-        let max_i = self
-            .io_read
-            .iter()
-            .chain(self.io_write.iter())
-            .fold(1024.0f32, |a, &b| a.max(b))
-            * 1.1;
+        // Use the scales passed from SystemMonitor update logic
+        let max_n = self.net_scale;
+        let max_i = self.io_scale;
 
         let mut grid_layout = Vec::new();
         if self.is_grid_view {
@@ -545,6 +585,10 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                 &Path::rectangle(Point::ORIGIN, frame.size()),
                 Color::from_rgb8(15, 15, 20),
             );
+            
+            // Calculate total time duration visible on screen
+            let total_visible_seconds = (self.visible_len as f64 * self.interval as f64) / 1000.0;
+
             for (rect, title, axes) in &grid_layout {
                 frame.stroke(
                     &Path::rectangle(Point::new(rect.x, rect.y), rect.size()),
@@ -559,6 +603,8 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                         ..Text::default()
                     });
                 }
+                
+                // Draw Y-Axis (Values)
                 for i in 0..=4 {
                     let y = rect.y + (rect.height * (1.0 - i as f32 / 4.0));
                     frame.stroke(
@@ -585,7 +631,36 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                         });
                     }
                 }
+
+                // Draw X-Axis (Time)
+                let time_steps = 5;
+                for i in 0..=time_steps {
+                    let ratio = i as f32 / time_steps as f32;
+                    let x = rect.x + (rect.width * ratio);
+                    // Calculate time label (reversed, right is 0s)
+                    let time_val = total_visible_seconds * (1.0 - ratio as f64);
+                    let label = if time_val < 0.5 {
+                        "0s".to_string()
+                    } else {
+                        format!("-{:.0}s", time_val)
+                    };
+                    
+                    // Small tick mark
+                    frame.stroke(
+                        &Path::line(Point::new(x, rect.y + rect.height), Point::new(x, rect.y + rect.height + 5.0)),
+                         Stroke::default().with_color(Color::from_rgb8(100, 100, 100))
+                    );
+
+                    frame.fill_text(Text {
+                        content: label,
+                        position: Point::new(x - 10.0, rect.y + rect.height + 8.0),
+                        color: Color::from_rgb8(150, 150, 150),
+                        size: 10.0.into(),
+                        ..Text::default()
+                    });
+                }
             }
+
             let lx = PADDING + LEFT_AXIS_WIDTH;
             let ly1 = bounds.height - BOTTOM_LEGEND_HEIGHT + 40.0;
             let col_w = (bounds.width - (PADDING * 2.0)) / 3.0;
