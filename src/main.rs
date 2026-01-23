@@ -175,8 +175,8 @@ impl Application for SystemMonitor {
                 last_net: initial_net,
                 last_io: initial_io,
                 current_rates: [0.0; 4],
-                net_scale: 1024.0, // Initial default scale
-                io_scale: 1024.0,  // Initial default scale
+                net_scale: 1024.0, 
+                io_scale: 1024.0,
                 grid_cache: Cache::default(),
                 line_cache: Cache::default(),
                 is_visible: true,
@@ -245,7 +245,6 @@ impl Application for SystemMonitor {
                 self.current_rates[3] = w_rate;
 
                 // --- Adaptive Scaling Logic ---
-                // We calculate the max of the *visible* data to determine if we need to rescale
                 let max_visible_net = self.get_visible_max(&self.net_down_hist)
                     .max(self.get_visible_max(&self.net_up_hist));
                 self.net_scale = Self::update_scale(self.net_scale, max_visible_net);
@@ -257,7 +256,6 @@ impl Application for SystemMonitor {
 
                 if self.is_visible && self.animations_enabled {
                     self.line_cache.clear();
-                    // Grid cache needs clearing now because scales might change
                     self.grid_cache.clear();
                 }
             }
@@ -312,12 +310,17 @@ impl Application for SystemMonitor {
                         self.visible_len = (self.visible_len * 2).min(self.flags.history);
                         needs_clear = true;
                     }
-                    keyboard::Key::Named(keyboard::key::Named::ArrowLeft) => {
+                    // SCROLLING: Added j/J and k/K support here
+                    keyboard::Key::Named(keyboard::key::Named::ArrowLeft)
+                    | keyboard::Key::Character("j")
+                    | keyboard::Key::Character("J") => {
                         self.scroll_offset = (self.scroll_offset + (self.visible_len / 10).max(1))
                             .min(self.flags.history - self.visible_len);
                         needs_clear = true;
                     }
-                    keyboard::Key::Named(keyboard::key::Named::ArrowRight) => {
+                    keyboard::Key::Named(keyboard::key::Named::ArrowRight)
+                    | keyboard::Key::Character("k")
+                    | keyboard::Key::Character("K") => {
                         self.scroll_offset = self
                             .scroll_offset
                             .saturating_sub((self.visible_len / 10).max(1));
@@ -375,7 +378,6 @@ impl SystemMonitor {
         }
     }
 
-    // Helper to get the max value of the currently displayed history slice
     fn get_visible_max(&self, buffer: &VecDeque<f32>) -> f32 {
         let end = buffer.len().saturating_sub(self.scroll_offset);
         let start = end.saturating_sub(self.visible_len);
@@ -385,18 +387,14 @@ impl SystemMonitor {
             .fold(0.0, |a, &b| a.max(b))
     }
 
-    // Logic for hysteresis scaling
     fn update_scale(current_scale: f32, current_max: f32) -> f32 {
-        let target = current_max * 1.1; // Add 10% headroom
-        // If data exceeds current scale, expand immediately
+        let target = current_max * 1.1;
         if target > current_scale {
             return target.max(1024.0);
         }
-        // If data is significantly smaller (less than 70% of current scale), shrink
         if target < current_scale * 0.7 {
             return target.max(1024.0);
         }
-        // Otherwise maintain scale to avoid jitter
         current_scale
     }
 }
@@ -481,8 +479,8 @@ struct GraphProgram<'a> {
     io_read: &'a VecDeque<f32>,
     io_write: &'a VecDeque<f32>,
     rates: [f32; 4],
-    net_scale: f32, // Passed from State
-    io_scale: f32,  // Passed from State
+    net_scale: f32,
+    io_scale: f32,
     interval: u64,
     scroll_offset: usize,
     is_grid_view: bool,
@@ -509,7 +507,6 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
         let c_ir = Color::from_rgb8(255, 255, 0);
         let c_iw = Color::from_rgb8(255, 180, 0);
 
-        // Use the scales passed from SystemMonitor update logic
         let max_n = self.net_scale;
         let max_i = self.io_scale;
 
@@ -586,7 +583,6 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                 Color::from_rgb8(15, 15, 20),
             );
             
-            // Calculate total time duration visible on screen
             let total_visible_seconds = (self.visible_len as f64 * self.interval as f64) / 1000.0;
 
             for (rect, title, axes) in &grid_layout {
@@ -604,7 +600,6 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                     });
                 }
                 
-                // Draw Y-Axis (Values)
                 for i in 0..=4 {
                     let y = rect.y + (rect.height * (1.0 - i as f32 / 4.0));
                     frame.stroke(
@@ -632,12 +627,10 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                     }
                 }
 
-                // Draw X-Axis (Time)
                 let time_steps = 5;
                 for i in 0..=time_steps {
                     let ratio = i as f32 / time_steps as f32;
                     let x = rect.x + (rect.width * ratio);
-                    // Calculate time label (reversed, right is 0s)
                     let time_val = total_visible_seconds * (1.0 - ratio as f64);
                     let label = if time_val < 0.5 {
                         "0s".to_string()
@@ -645,7 +638,6 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                         format!("-{:.0}s", time_val)
                     };
                     
-                    // Small tick mark
                     frame.stroke(
                         &Path::line(Point::new(x, rect.y + rect.height), Point::new(x, rect.y + rect.height + 5.0)),
                          Stroke::default().with_color(Color::from_rgb8(100, 100, 100))
@@ -680,6 +672,17 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
             draw_leg("Net Up".into(), c_nu, lx, ly1 + 25.0);
             draw_leg("Disk Read".into(), c_ir, lx + col_w, ly1 + 25.0);
             draw_leg("Disk Write".into(), c_iw, lx + col_w * 2.0, ly1 + 25.0);
+            
+            // --- SHORTCUTS HELP LINE ---
+            let help_y = ly1 + 50.0; 
+            frame.fill_text(Text {
+                content: "SHORTCUTS:  [Q] Quit  [S] Grid/Stack  [A] Pause  [F] Fullscreen  [+/-] Zoom  [←/→/j/k] Scroll".to_string(),
+                position: Point::new(lx, help_y),
+                color: Color::from_rgb8(180, 180, 180),
+                size: 14.0.into(),
+                ..Text::default()
+            });
+
             if !self.animations_enabled {
                 frame.fill_text(Text {
                     content: "PAUSED".into(),
