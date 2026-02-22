@@ -11,35 +11,37 @@ pub enum TimeMode {
 
 /// System Monitor
 #[derive(Parser, Debug, Clone, Default)]
-#[command(version, about, long_about = "\
-System Monitor\n\n\
-Keyboard Shortcuts:\n\
-  Q             - Quit\n\
-  S             - Toggle Grid/Stack View\n\
-  A             - Toggle Animation (Pause/Resume)\n\
-  F             - Toggle Fullscreen\n\
-  I / ? / F1    - Toggle Info Overlay\n\
-  R             - Toggle fit-all / 1:2 zoom\n\
-  + / -         - Zoom In/Out (change visible history range)\n\
-  Left / J      - Scroll History Backward\n\
+#[command(version, disable_help_flag = true, about = "\
+System Monitor
+
+Keyboard Shortcuts:
+  Q             - Quit
+  S             - Toggle Grid/Stack View
+  A             - Toggle Animation (Pause/Resume)
+  F             - Toggle Fullscreen
+  I / ? / F1    - Toggle Info Overlay
+  R             - Toggle fit-all / 1:2 zoom
+  + / -         - Zoom In/Out (change visible history range)
+  Shift+Drag    - Select region to zoom into
+  Left / J      - Scroll History Backward
   Right / K     - Scroll History Forward")]
 pub struct Cli {
     #[arg(short = 'I', long, default_value_t = 1000)]
     pub interval: u64,
-    /// History buffer size. Plain number = sample count.
-    /// Append s/m/h for seconds/minutes/hours (computed from interval).
-    /// Examples: 1200, 30s, 10m, 1h
+    /// History buffer size. Plain number = sample count. Append s/m/h (30s, 10m, 1h).
     #[arg(short = 'H', long, default_value = "1200")]
     pub history: String,
     #[arg(short, long)]
     pub net_source: Option<String>,
     #[arg(short, long)]
     pub io_source: Option<String>,
-    /// Time axis mode: rel(ative) or abs(olute)
+    /// Time axis mode: rel (relative) or abs (wall-clock time)
     #[arg(short = 't', long, default_value = "rel", value_enum)]
     pub time_mode: TimeMode,
     #[arg(short, long)]
     pub list: bool,
+    #[arg(short, long, action = clap::ArgAction::HelpShort)]
+    pub help: Option<bool>,
 }
 
 impl Cli {

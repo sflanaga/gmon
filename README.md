@@ -10,9 +10,15 @@ A lightweight, real-time system monitor built in Rust using the [iced](https://i
 - **Dynamic axis margins** — label widths are estimated per-frame from the actual scale values, so the graph area grows or shrinks to keep axis labels fully visible without wasting space.
 - **Zoomable history** — `+`/`-` doubles or halves the visible time window. `Left`/`J` and `Right`/`K` scroll through the history buffer.
 - **Flexible history specification** — the `-H` flag accepts a plain sample count (`1200`) or a duration with units: `30s`, `10m`, `1h`. Duration is converted to the required sample count using the configured interval.
+- **Time axis modes** — the `-t` flag toggles between relative time offsets (`-5.0s`, `-2m`) and absolute wall-clock time (`14:30.50`, `09:30`).
 - **Auto-detected disk source** — when no `-i` flag is given, the application reads `/proc/self/mountinfo` to find the block device backing `/home` (falling back to `/`), resolves device-mapper symlinks, and matches against `/proc/diskstats`.
 - **In-app info overlay** — press `I`, `?`, or `F1` to see keyboard shortcuts and the active monitoring configuration (interval, history depth, net/IO sources).
 - **Pause / resume** — press `A` to freeze the display while data continues to be sampled in the background.
+- **Zoom / Scroll** —
+  - `+`/`-` zoom in/out (halve/double visible time window).
+  - `Shift+Drag` selects a specific region to zoom into.
+  - `R` toggles between "fit all history" and "1:2 pixel-perfect zoom".
+  - `Left`/`J` and `Right`/`K` scroll through the history buffer.
 - **Fullscreen** — press `F` to toggle fullscreen mode.
 - **Source listing** — `--list` / `-l` prints available network interfaces and disk devices with cumulative I/O counts, to help choose `-n` and `-i` values.
 
@@ -31,6 +37,7 @@ cargo build --release
 | `-H`, `--history`  | History buffer size — sample count or duration (`30s`, `10m`, `1h`) | `1200` |
 | `-n`, `--net-source` | Network interface to monitor (omit for all) | all |
 | `-i`, `--io-source`  | Disk device name from `/proc/diskstats` (omit for auto-detect) | auto |
+| `-t`, `--time-mode`  | Time axis mode: `rel` (relative) or `abs` (absolute) | `rel` |
 | `-l`, `--list`       | List available network and disk sources, then exit | — |
 
 ### Examples
@@ -58,7 +65,9 @@ cargo build --release
 | `A` | Toggle animation (pause / resume) |
 | `F` | Toggle fullscreen |
 | `I` / `?` / `F1` | Toggle info overlay |
+| `R` | Toggle fit-all / 1:2 zoom |
 | `+` / `-` | Zoom in / out (visible history range) |
+| `Shift` + Drag | Select region to zoom into |
 | `Left` / `J` | Scroll history backward |
 | `Right` / `K` | Scroll history forward |
 
@@ -151,7 +160,7 @@ When run with `RUST_LOG=debug`, the renderer logs the computed layout widths eac
 | `iced` 0.12 | GUI framework with canvas widget |
 | `clap` 4.4 | Command-line argument parsing (derive) |
 | `env_logger` 0.10 | Optional debug logging (activated via `RUST_LOG`) |
-| `log` 0.4 | Logging facade |
+| `chrono` 0.4 | Time formatting for absolute axis labels |
 
 ## Requirements
 
