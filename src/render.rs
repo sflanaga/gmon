@@ -2,16 +2,35 @@ use iced::mouse::Cursor;
 use iced::widget::canvas::path::Builder;
 use iced::widget::canvas::{self, Cache, Geometry, Path, Stroke, Text};
 use iced::{Color, Point, Rectangle, Size};
+use log::debug;
 use std::collections::VecDeque;
 
 use crate::gui::Message;
 
 // Layout Constants
-pub const PADDING: f32 = 20.0;
-pub const LEFT_AXIS_WIDTH: f32 = 60.0;
-pub const RIGHT_AXIS_WIDTH: f32 = 80.0;
-pub const COLUMN_GAP: f32 = 60.0;
-pub const BOTTOM_LEGEND_HEIGHT: f32 = 120.0;
+const PADDING: f32 = 20.0;
+const BOTTOM_LEGEND_HEIGHT: f32 = 120.0;
+const AXIS_PAD: f32 = 8.0;
+
+/// Estimate rendered text width from character count and font size.
+/// Uses ~0.6 average character width ratio for default sans-serif.
+fn estimate_text_width(text: &str, font_size: f32) -> f32 {
+    text.len() as f32 * font_size * 0.6
+}
+
+/// Compute the max label width across all tick marks for a given axis scale.
+fn axis_label_max_width(max_val: f32, font_size: f32) -> f32 {
+    (0..=4)
+        .map(|i| {
+            let txt = if max_val == 100.0 {
+                format!("{}%", i * 25)
+            } else {
+                format_short_unit((i as f32 / 4.0) * max_val)
+            };
+            estimate_text_width(&txt, font_size)
+        })
+        .fold(0.0_f32, |a, b| a.max(b))
+}
 
 pub struct GraphProgram<'a> {
     pub cpu: &'a VecDeque<f32>,
@@ -52,16 +71,35 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
         let max_n = self.net_scale;
         let max_i = self.io_scale;
 
+        let font_size: f32 = 10.0;
+        let pct_w = axis_label_max_width(100.0, font_size);
+        let net_w = axis_label_max_width(max_n, font_size);
+        let io_w = axis_label_max_width(max_i, font_size);
+
         let mut grid_layout = Vec::new();
+        // Computed layout widths depend on view mode
+        let left_axis_w;
         if self.is_grid_view {
+            // Grid: left panels have left axes; right-bottom has a right axis.
+            // The column gap must fit the right-column's left axis labels.
+            let left_col_label_w = pct_w.max(net_w);
+            left_axis_w = left_col_label_w + AXIS_PAD * 2.0;
+            let col_gap = pct_w + AXIS_PAD * 2.0;
+            let right_axis_w = io_w + AXIS_PAD * 2.0;
+
+            debug!(
+                "grid layout: left_axis_w={:.1} col_gap={:.1} right_axis_w={:.1} (pct_w={:.1} net_w={:.1} io_w={:.1})",
+                left_axis_w, col_gap, right_axis_w, pct_w, net_w, io_w
+            );
+
             let usable_w =
-                bounds.width - (PADDING * 2.0) - LEFT_AXIS_WIDTH - COLUMN_GAP - RIGHT_AXIS_WIDTH;
+                bounds.width - (PADDING * 2.0) - left_axis_w - col_gap - right_axis_w;
             let cell_w = usable_w / 2.0;
             let cell_h = (bounds.height - BOTTOM_LEGEND_HEIGHT - PADDING * 3.0) / 2.0;
 
             grid_layout.push((
                 Rectangle {
-                    x: PADDING + LEFT_AXIS_WIDTH,
+                    x: PADDING + left_axis_w,
                     y: PADDING,
                     width: cell_w,
                     height: cell_h,
@@ -71,7 +109,7 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
             ));
             grid_layout.push((
                 Rectangle {
-                    x: PADDING + LEFT_AXIS_WIDTH,
+                    x: PADDING + left_axis_w,
                     y: PADDING * 2.0 + cell_h,
                     width: cell_w,
                     height: cell_h,
@@ -80,7 +118,7 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                 vec![(true, max_n, c_nd, 0.0)],
             ));
 
-            let right_x = PADDING + LEFT_AXIS_WIDTH + cell_w + COLUMN_GAP;
+            let right_x = PADDING + left_axis_w + cell_w + col_gap;
             grid_layout.push((
                 Rectangle {
                     x: right_x,
@@ -102,10 +140,20 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                 vec![(false, max_i, c_ir, 0.0)],
             ));
         } else {
+            // Single view: left has %, right has net + IO side by side
+            left_axis_w = pct_w + AXIS_PAD * 2.0;
+            let io_offset = net_w + AXIS_PAD;
+            let right_axis_w = AXIS_PAD + net_w + AXIS_PAD + io_w + AXIS_PAD;
+
+            debug!(
+                "single layout: left_axis_w={:.1} right_axis_w={:.1} io_offset={:.1} (pct_w={:.1} net_w={:.1} io_w={:.1})",
+                left_axis_w, right_axis_w, io_offset, pct_w, net_w, io_w
+            );
+
             let graph_rect = Rectangle {
-                x: PADDING + LEFT_AXIS_WIDTH,
+                x: PADDING + left_axis_w,
                 y: PADDING,
-                width: bounds.width - (PADDING * 2.0) - LEFT_AXIS_WIDTH - RIGHT_AXIS_WIDTH,
+                width: bounds.width - (PADDING * 2.0) - left_axis_w - right_axis_w,
                 height: bounds.height - (PADDING * 2.0) - BOTTOM_LEGEND_HEIGHT,
             };
             grid_layout.push((
@@ -114,7 +162,7 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                 vec![
                     (true, 100.0, Color::WHITE, 0.0),
                     (false, max_n, c_nd, 0.0),
-                    (false, max_i, c_ir, 65.0),
+                    (false, max_i, c_ir, io_offset),
                 ],
             ));
         }
@@ -156,10 +204,11 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                         } else {
                             format_short_unit((i as f32 / 4.0) * max_val)
                         };
+                        let tw = estimate_text_width(&txt, font_size);
                         let x_pos = if *is_left {
-                            rect.x - 55.0 - offset
+                            rect.x - AXIS_PAD - tw - offset
                         } else {
-                            rect.x + rect.width + 8.0 + offset
+                            rect.x + rect.width + AXIS_PAD + offset
                         };
                         frame.fill_text(Text {
                             content: txt,
@@ -202,7 +251,7 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                 }
             }
 
-            let lx = PADDING + LEFT_AXIS_WIDTH;
+            let lx = PADDING + left_axis_w;
             let ly1 = bounds.height - BOTTOM_LEGEND_HEIGHT + 40.0;
             let col_w = (bounds.width - (PADDING * 2.0)) / 3.0;
             let mut draw_leg = |t: String, c: Color, x: f32, y: f32| {
@@ -290,7 +339,7 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                     ],
                 );
             }
-            let lx = PADDING + LEFT_AXIS_WIDTH;
+            let lx = PADDING + left_axis_w;
             let ly1 = bounds.height - BOTTOM_LEGEND_HEIGHT + 40.0;
             let col_w = (bounds.width - (PADDING * 2.0)) / 3.0;
             let mut draw_val = |t: String, x: f32, y: f32| {
