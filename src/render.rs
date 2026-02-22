@@ -1,3 +1,4 @@
+use chrono::Local;
 use iced::mouse::Cursor;
 use iced::widget::canvas::path::Builder;
 use iced::widget::canvas::{self, Cache, Geometry, Path, Stroke, Text};
@@ -6,6 +7,7 @@ use log::debug;
 use std::cell::Cell;
 use std::collections::VecDeque;
 
+use crate::cli::TimeMode;
 use crate::gui::Message;
 
 // Layout Constants
@@ -55,6 +57,7 @@ pub struct GraphProgram<'a> {
     pub drag_highlight: Option<(f32, f32)>,
     pub drag_cache: &'a Cache,
     pub graph_x_bounds: &'a Cell<(f32, f32)>,
+    pub time_mode: TimeMode,
 }
 
 impl<'a> canvas::Program<Message> for GraphProgram<'a> {
@@ -184,6 +187,7 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
             // Calculate time values considering zoom and scroll offset
             let total_visible_seconds = (self.visible_len as f64 * self.interval as f64) / 1000.0;
             let scroll_seconds = (self.scroll_offset as f64 * self.interval as f64) / 1000.0;
+            let now = Local::now();
 
             for (rect, title, axes) in &grid_layout {
                 frame.stroke(
@@ -238,11 +242,7 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                     // Left edge (ratio=0.0) = scroll_seconds + total_visible_seconds ago
                     let time_val = scroll_seconds + (total_visible_seconds * (1.0 - ratio as f64));
                     
-                    let label = if time_val < 0.5 {
-                        "0s".to_string()
-                    } else {
-                        format!("-{:.0}s", time_val)
-                    };
+                    let label = format_time_label(time_val, total_visible_seconds, self.time_mode, &now);
                     
                     frame.stroke(
                         &Path::line(Point::new(x, rect.y + rect.height), Point::new(x, rect.y + rect.height + 5.0)),
@@ -502,5 +502,72 @@ pub fn format_short_unit(v: f32) -> String {
         format!("{:.0}K", v / 1024.0)
     } else {
         format!("{:.0}", v)
+    }
+}
+
+/// Format a time axis label based on mode and visible span.
+fn format_time_label(
+    secs_ago: f64,
+    total_visible_secs: f64,
+    mode: TimeMode,
+    now: &chrono::DateTime<Local>,
+) -> String {
+    match mode {
+        TimeMode::Rel => format_relative_time(secs_ago, total_visible_secs),
+        TimeMode::Abs => format_absolute_time(secs_ago, total_visible_secs, now),
+    }
+}
+
+/// Relative mode: smart formatting based on visible time span.
+///   < 10s  →  -X.XXs
+///  10s–2m  →  -X.Xs
+///  2m–10m  →  -Xm XXs
+/// 10m–1h   →  -Xm
+///  ≥ 1h    →  -Xh XXm
+fn format_relative_time(secs_ago: f64, total_visible_secs: f64) -> String {
+    if secs_ago.abs() < 0.005 {
+        return "0s".into();
+    }
+    if total_visible_secs < 10.0 {
+        format!("-{:.2}s", secs_ago)
+    } else if total_visible_secs < 120.0 {
+        format!("-{:.1}s", secs_ago)
+    } else if total_visible_secs < 600.0 {
+        let m = (secs_ago / 60.0).floor() as u32;
+        let s = (secs_ago % 60.0).round() as u32;
+        if m == 0 {
+            format!("-{}s", s)
+        } else {
+            format!("-{}m {:02}s", m, s)
+        }
+    } else if total_visible_secs < 3600.0 {
+        let m = (secs_ago / 60.0).round() as u32;
+        format!("-{}m", m)
+    } else {
+        let h = (secs_ago / 3600.0).floor() as u32;
+        let m = ((secs_ago % 3600.0) / 60.0).round() as u32;
+        if h == 0 {
+            format!("-{}m", m)
+        } else {
+            format!("-{}h {:02}m", h, m)
+        }
+    }
+}
+
+/// Absolute mode: wall-clock time.
+///  ≤ 30min visible  →  mm:ss.xx  (xx = centiseconds)
+///  > 30min visible  →  hh:mm
+fn format_absolute_time(
+    secs_ago: f64,
+    total_visible_secs: f64,
+    now: &chrono::DateTime<Local>,
+) -> String {
+    use chrono::Timelike;
+    let t = *now - chrono::Duration::milliseconds((secs_ago * 1000.0) as i64);
+    if total_visible_secs > 1800.0 {
+        format!("{:02}:{:02}", t.hour(), t.minute())
+    } else {
+        let centis = t.timestamp_subsec_millis() / 10;
+        format!("{:02}:{:02}.{:02}", t.minute(), t.second(), centis)
     }
 }

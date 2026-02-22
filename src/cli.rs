@@ -1,4 +1,13 @@
-use clap::Parser;
+use clap::{Parser, ValueEnum};
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, ValueEnum)]
+pub enum TimeMode {
+    /// Relative time offsets (e.g. -5.0s, -2m 30s)
+    #[default]
+    Rel,
+    /// Absolute wall-clock time (e.g. 14:30.50, 09:30)
+    Abs,
+}
 
 /// System Monitor
 #[derive(Parser, Debug, Clone, Default)]
@@ -10,6 +19,7 @@ Keyboard Shortcuts:\n\
   A             - Toggle Animation (Pause/Resume)\n\
   F             - Toggle Fullscreen\n\
   I / ? / F1    - Toggle Info Overlay\n\
+  R             - Toggle fit-all / 1:2 zoom\n\
   + / -         - Zoom In/Out (change visible history range)\n\
   Left / J      - Scroll History Backward\n\
   Right / K     - Scroll History Forward")]
@@ -25,6 +35,9 @@ pub struct Cli {
     pub net_source: Option<String>,
     #[arg(short, long)]
     pub io_source: Option<String>,
+    /// Time axis mode: rel(ative) or abs(olute)
+    #[arg(short = 't', long, default_value = "rel", value_enum)]
+    pub time_mode: TimeMode,
     #[arg(short, long)]
     pub list: bool,
 }

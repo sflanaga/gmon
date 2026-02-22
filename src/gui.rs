@@ -419,6 +419,7 @@ impl Application for SystemMonitor {
             },
             drag_cache: &self.drag_cache,
             graph_x_bounds: &self.graph_x_bounds,
+            time_mode: self.flags.time_mode,
         })
         .width(Length::Fill)
         .height(Length::Fill)
