@@ -2,6 +2,8 @@
 
 A lightweight, real-time system monitor built in Rust using the [iced](https://iced.rs) GUI framework. It visualises CPU, memory, network, and disk I/O metrics sourced entirely from Linux `/proc` files, with no external dependencies on tools like `sysstat` or `lm-sensors`.
 
+>Note: AI vibe-coded... mostly.
+
 ## Features
 
 - **Four metric channels** — CPU utilisation (%), memory utilisation (%), network throughput (bytes/s), and disk I/O throughput (bytes/s).
@@ -12,16 +14,27 @@ A lightweight, real-time system monitor built in Rust using the [iced](https://i
 - **Flexible history specification** — the `-H` flag accepts a plain sample count (`1200`) or a duration with units: `30s`, `10m`, `1h`. Duration is converted to the required sample count using the configured interval.
 - **Time axis modes** — the `-t` flag toggles between relative time offsets (`-5.0s`, `-2m`) and absolute wall-clock time (`14:30.50`, `09:30`).
 - **Auto-detected disk source** — when no `-i` flag is given, the application reads `/proc/self/mountinfo` to find the block device backing `/home` (falling back to `/`), resolves device-mapper symlinks, and matches against `/proc/diskstats`.
-- **In-app info overlay** — press `I`, `?`, or `F1` to see keyboard shortcuts and the active monitoring configuration (interval, history depth, net/IO sources).
+- **In-app info overlay** — press `H` or `F1` to see keyboard shortcuts and the active monitoring configuration (interval, history depth, net/IO sources).
+- **Time Mode** — press `T` to toggle between relative time (e.g. `-30s`) and absolute wall-clock time (e.g. `14:05:30`).
 - **Pause / resume** — press `A` to freeze the display while data continues to be sampled in the background.
 - **Zoom / Scroll** —
   - `+`/`-` zoom in/out (halve/double visible time window).
   - `Shift+Drag` selects a specific region to zoom into.
-  - `R` toggles between "fit all history" and "1:2 pixel-perfect zoom".
+  - `Z` toggles between "fit populated history" and "1:2 pixel-perfect zoom".
   - `Left`/`J` and `Right`/`K` scroll through the history buffer.
 - **Fullscreen** — press `F` to toggle fullscreen mode.
 - **Source listing** — `--list` / `-l` prints available network interfaces and disk devices with cumulative I/O counts, to help choose `-n` and `-i` values.
-- **Background Persistence** — The application runs a lightweight background daemon to collect data. Closing the GUI does not stop data collection; history is preserved in shared memory and instantly available upon reopening.
+- **Background Persistence** — Metrics are collected by a lightweight background daemon. Closing the GUI does not stop data collection; history is kept in shared memory and is available when you reopen the app.
+
+## Daemon & GUI lifecycle
+
+- The GUI always talks to a background daemon via shared memory in `/dev/shm` (Linux).
+- **Headless mode:** `--daemon` starts the collector only (no window). Stop it with `Ctrl+C` or kill the process.
+- **Default GUI mode:** If no daemon is running, the GUI automatically spawns one with your requested interval/history and then connects to it. The daemon keeps running after you close the window, so reopening the GUI shows continuous history.
+- **Changing settings:** Use `--reset-daemon` (or `-r`) to kill any existing daemon and start a new one with your current flags. Otherwise the GUI will sync to the daemon’s existing interval/history and warn about mismatches.
+- **Listings:** `--list` prints available network/disk sources and exits (no daemon or GUI).
+
+> The daemon continues collecting into shared memory after the GUI exits. Stop it with `--reset-daemon` or by killing the daemon PID. `Ctrl+C` only stops it when you launched it in the foreground with `--daemon`.
 
 ## Usage
 
@@ -39,8 +52,8 @@ cargo build --release
 | `-n`, `--net-source` | Network interface to monitor (omit for all) | all |
 | `-i`, `--io-source`  | Disk device name from `/proc/diskstats` (omit for auto-detect) | auto |
 | `-t`, `--time-mode`  | Time axis mode: `rel` (relative) or `abs` (absolute) | `rel` |
-| `--daemon`         | Run as a background collector daemon (headless) | — |
-| `-r`, `--reset-daemon` | Kill existing daemon and start a new one with provided args | — |
+| `--daemon`         | Run as a background collector daemon only (no GUI) | — |
+| `-r`, `--reset-daemon` | Kill any existing daemon and start a new one with provided args | — |
 | `-l`, `--list`       | List available network and disk sources, then exit | — |
 
 ### Examples
@@ -57,6 +70,9 @@ cargo build --release
 
 # List available sources
 ./target/release/system_monitor -l
+
+# Run headless collector only (daemon)
+./target/release/system_monitor --daemon -I 500 -H 30m -n eth0 -i nvme0n1
 ```
 
 ### Keyboard Shortcuts
@@ -65,10 +81,11 @@ cargo build --release
 |-----|--------|
 | `Q` | Quit |
 | `S` | Toggle grid / stacked view |
+| `T` | Toggle Time Mode (Abs/Rel) |
 | `A` | Toggle animation (pause / resume) |
 | `F` | Toggle fullscreen |
-| `I` / `?` / `F1` | Toggle info overlay |
-| `R` | Toggle fit-all / 1:2 zoom |
+| `H` / `F1` | Toggle info overlay |
+| `Z` | Toggle fit-populated / 1:2 zoom |
 | `+` / `-` | Zoom in / out (visible history range) |
 | `Shift` + Drag | Select region to zoom into |
 | `Left` / `J` | Scroll history backward |

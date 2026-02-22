@@ -237,9 +237,6 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                     let ratio = i as f32 / time_steps as f32;
                     let x = rect.x + (rect.width * ratio);
                     
-                    // Time Calculation:
-                    // Right edge (ratio=1.0) = scroll_seconds ago
-                    // Left edge (ratio=0.0) = scroll_seconds + total_visible_seconds ago
                     let time_val = scroll_seconds + (total_visible_seconds * (1.0 - ratio as f64));
                     
                     let label = format_time_label(time_val, total_visible_seconds, self.time_mode, &now);
@@ -259,35 +256,6 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                 }
             }
 
-            let lx = PADDING + left_axis_w;
-            let ly1 = bounds.height - BOTTOM_LEGEND_HEIGHT + 40.0;
-            let col_w = (bounds.width - (PADDING * 2.0)) / 3.0;
-            let mut draw_leg = |t: String, c: Color, x: f32, y: f32| {
-                frame.fill(&Path::rectangle(Point::new(x, y), Size::new(10.0, 10.0)), c);
-                frame.fill_text(Text {
-                    content: t,
-                    position: Point::new(x + 15.0, y - 2.0),
-                    color: Color::WHITE,
-                    size: 12.0.into(),
-                    ..Text::default()
-                });
-            };
-            draw_leg("CPU".into(), c_cpu, lx, ly1);
-            draw_leg("Mem".into(), c_mem, lx, ly1 + 25.0);
-            draw_leg("Net Down".into(), c_nd, lx + col_w, ly1);
-            draw_leg("Net Up".into(), c_nu, lx + col_w, ly1 + 25.0);
-            draw_leg("Disk Read".into(), c_ir, lx + col_w * 2.0, ly1);
-            draw_leg("Disk Write".into(), c_iw, lx + col_w * 2.0, ly1 + 25.0);
-            
-            if !self.animations_enabled {
-                frame.fill_text(Text {
-                    content: "PAUSED".into(),
-                    position: Point::new(bounds.width / 2.0 - 40.0, bounds.height - 20.0),
-                    color: Color::from_rgb(1.0, 0.5, 0.0),
-                    size: 18.0.into(),
-                    ..Text::default()
-                });
-            }
 
         });
 
@@ -379,6 +347,25 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
             let lx = PADDING + left_axis_w;
             let ly1 = bounds.height - BOTTOM_LEGEND_HEIGHT + 40.0;
             let col_w = (bounds.width - (PADDING * 2.0)) / 3.0;
+            let mut draw_legend = |label: &str, color: Color, x: f32, y: f32| {
+                frame.fill(
+                    &Path::rectangle(Point::new(x, y), Size::new(12.0, 12.0)),
+                    color,
+                );
+                frame.fill_text(Text {
+                    content: label.to_string(),
+                    position: Point::new(x + 18.0, y - 2.0),
+                    color: Color::WHITE,
+                    size: 12.0.into(),
+                    ..Text::default()
+                });
+            };
+            draw_legend("CPU", c_cpu, lx, ly1);
+            draw_legend("Mem", c_mem, lx, ly1 + 25.0);
+            draw_legend("Net Down", c_nd, lx + col_w, ly1);
+            draw_legend("Net Up", c_nu, lx + col_w, ly1 + 25.0);
+            draw_legend("IO Read", c_ir, lx + col_w * 2.0, ly1);
+            draw_legend("IO Write", c_iw, lx + col_w * 2.0, ly1 + 25.0);
             let mut draw_val = |t: String, x: f32, y: f32| {
                 frame.fill_text(Text {
                     content: t,
@@ -415,43 +402,115 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                 ly1 + 25.0,
             );
 
-            if self.show_info {
-                let pad = 40.0;
-                let box_w = bounds.width - pad * 2.0;
-                let box_h = bounds.height - pad * 2.0;
-                frame.fill(
-                    &Path::rectangle(Point::ORIGIN, frame.size()),
-                    Color::from_rgb8(10, 10, 15),
-                );
-                frame.stroke(
-                    &Path::rectangle(Point::new(pad, pad), Size::new(box_w, box_h)),
-                    Stroke::default().with_color(Color::from_rgb8(80, 80, 100)).with_width(1.5),
-                );
+            if !self.animations_enabled {
                 frame.fill_text(Text {
-                    content: "System Monitor \u{2014} Info".into(),
-                    position: Point::new(pad + 20.0, pad + 15.0),
-                    color: Color::from_rgb8(120, 180, 255),
+                    content: "PAUSED".to_string(),
+                    position: Point::new(bounds.width - 100.0, PADDING + 10.0),
+                    color: Color::from_rgb(1.0, 0.5, 0.0),
                     size: 18.0.into(),
                     ..Text::default()
                 });
-                let line_h = 18.0;
-                let start_y = pad + 50.0;
-                for (i, line) in self.info_text.lines().enumerate() {
-                    frame.fill_text(Text {
-                        content: line.to_string(),
-                        position: Point::new(pad + 20.0, start_y + i as f32 * line_h),
-                        color: Color::from_rgb8(220, 220, 220),
-                        size: 13.0.into(),
-                        ..Text::default()
-                    });
-                }
+            }
+
+            let total_visible_seconds = (self.visible_len as f64 * self.interval as f64) / 1000.0;
+            let scroll_seconds = (self.scroll_offset as f64 * self.interval as f64) / 1000.0;
+            let zoom_text = format!("Zoom: {}", format_duration_simple(total_visible_seconds));
+            frame.fill_text(Text {
+                content: zoom_text,
+                position: Point::new(lx, ly1 + 50.0),
+                color: Color::from_rgb8(150, 255, 150),
+                size: 12.0.into(),
+                ..Text::default()
+            });
+            if scroll_seconds > 0.001 {
+                let offset_text = format!("Offset: -{}", format_duration_simple(scroll_seconds));
                 frame.fill_text(Text {
-                    content: "Press I, ? or F1 to close".into(),
-                    position: Point::new(pad + 20.0, pad + box_h - 25.0),
-                    color: Color::from_rgb8(100, 100, 120),
-                    size: 11.0.into(),
+                    content: offset_text,
+                    position: Point::new(lx + 120.0, ly1 + 50.0),
+                    color: Color::from_rgb8(255, 200, 100),
+                    size: 12.0.into(),
                     ..Text::default()
                 });
+            }
+
+            if self.show_info {
+                // Darken the entire view to reduce interference from underlying content.
+                frame.fill(
+                    &Path::rectangle(Point::ORIGIN, frame.size()),
+                    Color::from_rgba(0.0, 0.0, 0.0, 0.7),
+                );
+
+                // Measure text extents to size the help box and center it.
+                let title = "Keyboard Shortcuts & Info";
+                let title_size = 18.0;
+                let body_size = 14.0;
+                let mut line_spacing = 20.0;
+                let outer_pad = 16.0;
+                let mut hpad = 24.0;
+                let vpad_top = 20.0;
+                let title_gap = 20.0;
+                let vpad_bottom = 20.0;
+                let lines: Vec<&str> = self.info_text.lines().collect();
+
+                let title_w = estimate_text_width(title, title_size);
+                let max_line_w = lines
+                    .iter()
+                    .map(|l| estimate_text_width(l.trim_start(), body_size))
+                    .fold(0.0_f32, f32::max);
+                let text_w = title_w.max(max_line_w);
+
+                let max_w = (bounds.width - outer_pad * 2.0).max(60.0);
+                let max_h = (bounds.height - outer_pad * 2.0).max(60.0);
+
+                // Width: based on text plus padding, constrained to view.
+                let mut box_w = text_w + hpad * 2.0;
+                if box_w > max_w {
+                    hpad = ((max_w - text_w).max(12.0)) / 2.0;
+                    box_w = text_w + hpad * 2.0;
+                }
+
+                // Height: title + gap + lines * spacing + padding, constrained to view.
+                let lines_count = lines.len().max(1) as f32;
+                let mut box_h = vpad_top + title_size + title_gap + lines_count * line_spacing + vpad_bottom;
+                if box_h > max_h {
+                    let usable = (max_h - (vpad_top + title_size + title_gap + vpad_bottom)).max(10.0);
+                    line_spacing = (usable / lines_count).clamp(12.0, line_spacing);
+                    box_h = vpad_top + title_size + title_gap + lines_count * line_spacing + vpad_bottom;
+                }
+
+                let box_x = ((bounds.width - box_w) / 2.0).max(outer_pad);
+                let box_y = ((bounds.height - box_h) / 2.0).max(outer_pad);
+
+                frame.fill(
+                    &Path::rectangle(Point::new(box_x, box_y), Size::new(box_w, box_h)),
+                    Color::from_rgba(15.0 / 255.0, 15.0 / 255.0, 25.0 / 255.0, 0.92),
+                );
+                frame.stroke(
+                    &Path::rectangle(Point::new(box_x, box_y), Size::new(box_w, box_h)),
+                    Stroke::default()
+                        .with_color(Color::from_rgb8(120, 140, 180))
+                        .with_width(1.6),
+                );
+
+                frame.fill_text(Text {
+                    content: title.into(),
+                    position: Point::new(box_x + hpad, box_y + vpad_top + title_size),
+                    color: Color::from_rgb8(210, 230, 255),
+                    size: title_size.into(),
+                    ..Text::default()
+                });
+
+                let mut line_y = box_y + vpad_top + title_size + title_gap;
+                for line in lines {
+                    frame.fill_text(Text {
+                        content: line.trim_start().to_string(),
+                        position: Point::new(box_x + hpad, line_y),
+                        color: Color::from_rgb8(220, 220, 230),
+                        size: body_size.into(),
+                        ..Text::default()
+                    });
+                    line_y += line_spacing;
+                }
             }
         });
         let drag_geom = self.drag_cache.draw(renderer, bounds.size(), |frame| {
@@ -465,15 +524,19 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                         Point::new(left, sel_top),
                         Size::new(right - left, sel_bottom - sel_top),
                     ),
-                    Color::from_rgba8(60, 120, 255, 0.15),
+                    Color::from_rgba(60.0 / 255.0, 120.0 / 255.0, 255.0 / 255.0, 0.15),
                 );
                 frame.stroke(
                     &Path::line(Point::new(left, sel_top), Point::new(left, sel_bottom)),
-                    Stroke::default().with_color(Color::from_rgba8(100, 180, 255, 0.8)).with_width(1.5),
+                    Stroke::default()
+                        .with_color(Color::from_rgba(100.0 / 255.0, 180.0 / 255.0, 255.0 / 255.0, 0.8))
+                        .with_width(1.5),
                 );
                 frame.stroke(
                     &Path::line(Point::new(right, sel_top), Point::new(right, sel_bottom)),
-                    Stroke::default().with_color(Color::from_rgba8(100, 180, 255, 0.8)).with_width(1.5),
+                    Stroke::default()
+                        .with_color(Color::from_rgba(100.0 / 255.0, 180.0 / 255.0, 255.0 / 255.0, 0.8))
+                        .with_width(1.5),
                 );
             }
         });
@@ -569,5 +632,27 @@ fn format_absolute_time(
     } else {
         let centis = t.timestamp_subsec_millis() / 10;
         format!("{:02}:{:02}.{:02}", t.minute(), t.second(), centis)
+    }
+}
+
+fn format_duration_simple(secs: f64) -> String {
+    if secs < 60.0 {
+        format!("{:.1}s", secs)
+    } else if secs < 3600.0 {
+        let m = (secs / 60.0).floor();
+        let s = (secs % 60.0).round();
+        if s == 0.0 {
+            format!("{:.0}m", m)
+        } else {
+            format!("{:.0}m {:.0}s", m, s)
+        }
+    } else {
+        let h = (secs / 3600.0).floor();
+        let m = ((secs % 3600.0) / 60.0).round();
+        if m == 0.0 {
+            format!("{:.0}h", h)
+        } else {
+            format!("{:.0}h {:.0}m", h, m)
+        }
     }
 }

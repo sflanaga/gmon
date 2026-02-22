@@ -8,7 +8,7 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use crate::cli::Cli;
+use crate::cli::{Cli, TimeMode};
 use crate::render::GraphProgram;
 use crate::shm::ShmReader;
 
@@ -92,13 +92,19 @@ impl Application for SystemMonitor {
     fn new(flags: GuiFlags) -> (Self, Command<Message>) {
         // Sync interval from daemon to ensure time calculations are correct
         let daemon_interval = flags.shm.get_interval();
+        let daemon_capacity = flags.shm.get_capacity();
         let mut cli_flags = flags.cli.clone();
+        
         if cli_flags.interval != daemon_interval {
             debug!("Syncing interval with daemon: {}ms -> {}ms", cli_flags.interval, daemon_interval);
             cli_flags.interval = daemon_interval;
         }
 
-        let history_len = cli_flags.history_samples();
+        // Always use daemon's capacity. 
+        // Even if user requested less, we might as well show what's available (RAM usage is low).
+        // If user requested more, main.rs already warned them they'll only get daemon_capacity.
+        let history_len = daemon_capacity;
+        
         let mut zeroes = VecDeque::new();
         for _ in 0..history_len {
             zeroes.push_back(0.0);
@@ -166,15 +172,24 @@ impl Application for SystemMonitor {
             .max(monitor.get_visible_max(&monitor.io_write_hist));
         monitor.io_scale = SystemMonitor::update_scale(monitor.io_scale, max_visible_io);
 
+        // Calculate duration string for info overlay
+        let total_secs = (history_len as u64 * monitor.flags.interval) / 1000;
+        let duration_str = if total_secs < 60 {
+            format!("{}s", total_secs)
+        } else if total_secs < 3600 {
+            format!("{}m", total_secs / 60)
+        } else {
+            format!("{}h {}m", total_secs / 3600, (total_secs % 3600) / 60)
+        };
+
         monitor.info_text = format!(
-            "Keyboard Shortcuts:\n\
-             \n\
-             Q             Quit\n\
+            "Q             Quit\n\
              S             Toggle Grid/Stack View\n\
+             T             Toggle Time Mode (Abs/Rel)\n\
              A             Toggle Animation (Pause/Resume)\n\
              F             Toggle Fullscreen\n\
-             I / ? / F1    Toggle this Info Overlay\n\
-             R             Toggle fit-all / 1:2 sample:pixel zoom\n\
+             H / F1        Toggle this Info Overlay\n\
+             Z             Toggle fit-populated / 1:2 sample:pixel zoom\n\
              + / -         Zoom In/Out (visible history)\n\
              Shift+Drag    Select region to zoom into\n\
              Left / J      Scroll History Backward\n\
@@ -183,12 +198,12 @@ impl Application for SystemMonitor {
              Monitoring:\n\
              \n\
              Interval      {} ms\n\
-             History       {} samples ({})\n\
+             History       {} samples (~{})\n\
              Net source    {}\n\
              IO source     {}",
             monitor.flags.interval,
             history_len,
-            monitor.flags.history,
+            duration_str,
             monitor.flags.net_source.as_deref().unwrap_or("all"),
             monitor.flags.io_source.as_deref().unwrap_or("auto"),
         );
@@ -270,6 +285,13 @@ impl Application for SystemMonitor {
                         self.is_grid_view = !self.is_grid_view;
                         needs_clear = true;
                     }
+                    keyboard::Key::Character("t") | keyboard::Key::Character("T") => {
+                        self.flags.time_mode = match self.flags.time_mode {
+                            TimeMode::Rel => TimeMode::Abs,
+                            TimeMode::Abs => TimeMode::Rel,
+                        };
+                        needs_clear = true;
+                    }
                     keyboard::Key::Character("a") | keyboard::Key::Character("A") => {
                         self.animations_enabled = !self.animations_enabled;
                         if self.animations_enabled {
@@ -290,16 +312,29 @@ impl Application for SystemMonitor {
                             },
                         );
                     }
-                    keyboard::Key::Character("r") | keyboard::Key::Character("R") => {
-                        if self.visible_len == self.history_len {
-                            let (gl, gr) = self.graph_x_bounds.get();
-                            let graph_px = (gr - gl).max(1.0) as usize;
-                            self.visible_len = (graph_px / 2).max(10);
+                    keyboard::Key::Character("z") | keyboard::Key::Character("Z") => {
+                        // Calculate populated samples (how much valid history we have)
+                        // last_shm_head is the total count written. 
+                        // history_len is the capacity.
+                        // Valid samples = min(head, capacity)
+                        let populated = self.last_shm_head.min(self.history_len).max(10);
+                        
+                        let (gl, gr) = self.graph_x_bounds.get();
+                        let graph_px = (gr - gl).max(1.0) as usize;
+                        let detail_view = (graph_px / 2).max(10);
+                        
+                        // Toggle logic:
+                        // If we are showing roughly the populated amount (within 10 samples), switch to detail view.
+                        // Otherwise, switch to populated view.
+                        if (self.visible_len as i64 - populated as i64).abs() < 10 {
+                            self.visible_len = detail_view;
                         } else {
-                            self.visible_len = self.history_len;
+                            self.visible_len = populated;
                         }
+                        
                         self.scroll_offset = 0;
-                        debug!("R-key: visible_len={} history_len={}", self.visible_len, self.history_len);
+                        debug!("Z-key: visible_len={} populated={} detail_view={}", 
+                            self.visible_len, populated, detail_view);
                         needs_clear = true;
                     }
                     keyboard::Key::Character("=") => {
@@ -310,9 +345,8 @@ impl Application for SystemMonitor {
                         self.visible_len = (self.visible_len * 2).min(self.history_len);
                         needs_clear = true;
                     }
-                    keyboard::Key::Character("i")
-                    | keyboard::Key::Character("I")
-                    | keyboard::Key::Character("?") => {
+                    keyboard::Key::Character("h")
+                    | keyboard::Key::Character("H") => {
                         self.show_info = !self.show_info;
                         needs_clear = true;
                     }

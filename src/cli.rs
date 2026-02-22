@@ -17,10 +17,11 @@ System Monitor
 Keyboard Shortcuts:
   Q             - Quit
   S             - Toggle Grid/Stack View
+  T             - Toggle Time Mode (Abs/Rel)
   A             - Toggle Animation (Pause/Resume)
   F             - Toggle Fullscreen
-  I / ? / F1    - Toggle Info Overlay
-  R             - Toggle fit-all / 1:2 zoom
+  H / F1        - Toggle Info Overlay
+  Z             - Toggle fit-populated / 1:2 zoom
   + / -         - Zoom In/Out (change visible history range)
   Shift+Drag    - Select region to zoom into
   Left / J      - Scroll History Backward
