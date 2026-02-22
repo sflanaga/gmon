@@ -1,4 +1,4 @@
-# System Monitor
+# gmon
 
 A lightweight, real-time system monitor built in Rust using the [iced](https://iced.rs) GUI framework. It visualises CPU, memory, network, and disk I/O metrics sourced entirely from Linux `/proc` files, with no external dependencies on tools like `sysstat` or `lm-sensors`.
 
@@ -21,6 +21,7 @@ A lightweight, real-time system monitor built in Rust using the [iced](https://i
   - `+`/`-` zoom in/out (halve/double visible time window).
   - `Shift+Drag` selects a specific region to zoom into.
   - `Z` toggles between "fit populated history" and "1:2 pixel-perfect zoom".
+  - `Shift+Wheel` zooms at the cursor for fine control.
   - `Left`/`J` and `Right`/`K` scroll through the history buffer.
 - **Fullscreen** — press `F` to toggle fullscreen mode.
 - **Source listing** — `--list` / `-l` prints available network interfaces and disk devices with cumulative I/O counts, to help choose `-n` and `-i` values.
@@ -40,7 +41,7 @@ A lightweight, real-time system monitor built in Rust using the [iced](https://i
 
 ```
 cargo build --release
-./target/release/system_monitor [OPTIONS]
+./target/release/gmon [OPTIONS]
 ```
 
 ### Options
@@ -60,19 +61,19 @@ cargo build --release
 
 ```bash
 # Default: 1s interval, 1200 samples, auto-detect disk
-./target/release/system_monitor
+./target/release/gmon
 
 # Monitor for 1 hour of history at 500ms resolution
-./target/release/system_monitor -I 500 -H 1h
+./target/release/gmon -I 500 -H 1h
 
 # Monitor a specific NVMe partition and network interface
-./target/release/system_monitor -i nvme0n1p2 -n enp34s0
+./target/release/gmon -i nvme0n1p2 -n enp34s0
 
 # List available sources
-./target/release/system_monitor -l
+./target/release/gmon -l
 
 # Run headless collector only (daemon)
-./target/release/system_monitor --daemon -I 500 -H 30m -n eth0 -i nvme0n1
+./target/release/gmon --daemon -I 500 -H 30m -n eth0 -i nvme0n1
 ```
 
 ### Keyboard Shortcuts
@@ -88,6 +89,7 @@ cargo build --release
 | `Z` | Toggle fit-populated / 1:2 zoom |
 | `+` / `-` | Zoom in / out (visible history range) |
 | `Shift` + Drag | Select region to zoom into |
+| `Shift` + Wheel | Zoom at cursor (fine control) |
 | `Left` / `J` | Scroll history backward |
 | `Right` / `K` | Scroll history forward |
 
@@ -120,7 +122,7 @@ The background process that gathers data.
 
 ### `gui.rs` — Application State & Event Loop
 
-Implements iced's `Application` trait on `SystemMonitor`.
+Implements iced's `Application` trait on `GmonApp`.
 -   **`new()`** — Attaches to Shared Memory and performs an initial bulk read of history.
 -   **`update()`** — Polls for new samples from Shared Memory on every tick, updating the local display history.
 -   **Adaptive scaling** and **Render caches** logic remains here (see below).

@@ -25,7 +25,7 @@ pub struct GuiFlags {
 
 pub fn run(args: Cli, shm: ShmReader) -> iced::Result {
     let defaults = Settings::<()>::default();
-    SystemMonitor::run(Settings {
+    GmonApp::run(Settings {
         antialiasing: true,
         flags: GuiFlags { cli: args, shm },
         id: defaults.id,
@@ -36,7 +36,7 @@ pub fn run(args: Cli, shm: ShmReader) -> iced::Result {
     })
 }
 
-struct SystemMonitor {
+struct GmonApp {
     shm_reader: ShmReader,
     last_shm_head: usize,
     flags: Cli,
@@ -83,7 +83,7 @@ struct SystemMonitor {
     drag_cache: Cache,
 }
 
-impl Application for SystemMonitor {
+impl Application for GmonApp {
     type Executor = executor::Default;
     type Message = Message;
     type Theme = iced::Theme;
@@ -113,7 +113,7 @@ impl Application for SystemMonitor {
         // Initialize history from SHM
         let (head, initial_samples) = flags.shm.read_recent(history_len);
         
-        let mut monitor = SystemMonitor {
+        let mut monitor = GmonApp {
             shm_reader: flags.shm,
             last_shm_head: head,
             flags: cli_flags,
@@ -152,12 +152,12 @@ impl Application for SystemMonitor {
 
         // Populate initial buffers
         for s in initial_samples {
-            SystemMonitor::push_hist(&mut monitor.cpu_hist, s.0, history_len);
-            SystemMonitor::push_hist(&mut monitor.mem_hist, s.1, history_len);
-            SystemMonitor::push_hist(&mut monitor.net_down_hist, s.2, history_len);
-            SystemMonitor::push_hist(&mut monitor.net_up_hist, s.3, history_len);
-            SystemMonitor::push_hist(&mut monitor.io_read_hist, s.4, history_len);
-            SystemMonitor::push_hist(&mut monitor.io_write_hist, s.5, history_len);
+            GmonApp::push_hist(&mut monitor.cpu_hist, s.0, history_len);
+            GmonApp::push_hist(&mut monitor.mem_hist, s.1, history_len);
+            GmonApp::push_hist(&mut monitor.net_down_hist, s.2, history_len);
+            GmonApp::push_hist(&mut monitor.net_up_hist, s.3, history_len);
+            GmonApp::push_hist(&mut monitor.io_read_hist, s.4, history_len);
+            GmonApp::push_hist(&mut monitor.io_write_hist, s.5, history_len);
             monitor.current_rates = [s.2, s.3, s.4, s.5];
         }
 
@@ -165,12 +165,12 @@ impl Application for SystemMonitor {
         let max_visible_net = monitor
             .get_visible_max(&monitor.net_down_hist)
             .max(monitor.get_visible_max(&monitor.net_up_hist));
-        monitor.net_scale = SystemMonitor::update_scale(monitor.net_scale, max_visible_net);
+        monitor.net_scale = GmonApp::update_scale(monitor.net_scale, max_visible_net);
 
         let max_visible_io = monitor
             .get_visible_max(&monitor.io_read_hist)
             .max(monitor.get_visible_max(&monitor.io_write_hist));
-        monitor.io_scale = SystemMonitor::update_scale(monitor.io_scale, max_visible_io);
+        monitor.io_scale = GmonApp::update_scale(monitor.io_scale, max_visible_io);
 
         // Calculate duration string for info overlay
         let total_secs = (history_len as u64 * monitor.flags.interval) / 1000;
@@ -192,6 +192,7 @@ impl Application for SystemMonitor {
              Z             Toggle fit-populated / 1:2 sample:pixel zoom\n\
              + / -         Zoom In/Out (visible history)\n\
              Shift+Drag    Select region to zoom into\n\
+             Shift+Wheel   Zoom at cursor (fine control)\n\
              Left / J      Scroll History Backward\n\
              Right / K     Scroll History Forward\n\
              \n\
@@ -212,7 +213,7 @@ impl Application for SystemMonitor {
     }
 
     fn title(&self) -> String {
-        "System Monitor".into()
+        "gmon".into()
     }
 
     fn update(&mut self, message: Message) -> Command<Message> {
@@ -413,6 +414,53 @@ impl Application for SystemMonitor {
                     self.drag_cache.clear();
                 }
             }
+            Message::EventOccurred(Event::Mouse(mouse::Event::WheelScrolled { delta })) => {
+                if self.shift_held {
+                    let delta_y = match delta {
+                        mouse::ScrollDelta::Lines { y, .. } => y,
+                        mouse::ScrollDelta::Pixels { y, .. } => y / 40.0, // rough line-equivalent
+                    };
+                    if delta_y.abs() > 0.001 {
+                        let (gl, gr) = self.graph_x_bounds.get();
+                        let g_w = (gr - gl).max(1.0);
+                        let frac = ((self.cursor_position.x - gl) / g_w).clamp(0.0, 1.0);
+
+                        let old_v = self.visible_len as f32;
+                        let old_o = self.scroll_offset as f32;
+                        let a_old = frac * (old_v - 1.0);
+                        let dist_old = old_o + (old_v - 1.0 - a_old);
+
+                        let mut new_v = if delta_y > 0.0 {
+                            (old_v * 0.8).max(10.0)
+                        } else {
+                            (old_v * 1.25).min(self.history_len as f32)
+                        };
+                        new_v = new_v.clamp(10.0, self.history_len as f32);
+
+                        let a_new = frac * (new_v - 1.0);
+                        let mut new_o = dist_old - (new_v - 1.0 - a_new);
+                        let max_o = (self.history_len as f32 - new_v).max(0.0);
+                        if new_o < 0.0 {
+                            new_o = 0.0;
+                        }
+                        if new_o > max_o {
+                            new_o = max_o;
+                        }
+
+                        let new_v_usize = new_v.round() as usize;
+                        let new_o_usize = new_o.round() as usize;
+                        if new_v_usize != self.visible_len || new_o_usize != self.scroll_offset {
+                            self.visible_len = new_v_usize;
+                            self.scroll_offset = new_o_usize;
+                            if self.is_visible {
+                                self.grid_cache.clear();
+                                self.line_cache.clear();
+                                self.drag_cache.clear();
+                            }
+                        }
+                    }
+                }
+            }
             Message::EventOccurred(Event::Mouse(mouse::Event::ButtonPressed(
                 mouse::Button::Left,
             ))) => {
@@ -510,7 +558,7 @@ impl Application for SystemMonitor {
     }
 }
 
-impl SystemMonitor {
+impl GmonApp {
     fn push_hist(buffer: &mut VecDeque<f32>, value: f32, max: usize) {
         buffer.push_back(value);
         if buffer.len() > max {

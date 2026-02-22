@@ -9,10 +9,10 @@ pub enum TimeMode {
     Abs,
 }
 
-/// System Monitor
+/// gmon
 #[derive(Parser, Debug, Clone, Default)]
 #[command(version, disable_help_flag = true, about = "\
-System Monitor
+gmon
 
 Keyboard Shortcuts:
   Q             - Quit
@@ -24,6 +24,7 @@ Keyboard Shortcuts:
   Z             - Toggle fit-populated / 1:2 zoom
   + / -         - Zoom In/Out (change visible history range)
   Shift+Drag    - Select region to zoom into
+  Shift+Wheel   - Zoom at cursor (fine control)
   Left / J      - Scroll History Backward
   Right / K     - Scroll History Forward")]
 pub struct Cli {
