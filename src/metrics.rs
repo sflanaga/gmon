@@ -84,7 +84,7 @@ impl SystemSampler {
         SystemSampler {
             interval_sec: interval_ms as f32 / 1000.0,
             net_source: net_source.clone(),
-            io_source: io_source,
+            io_source,
             last_cpu: initial_cpu,
             last_net: initial_net,
             last_io: initial_io,
@@ -165,15 +165,15 @@ fn detect_home_disk() -> Option<String> {
             continue;
         }
         let mount_point = fields[4];
-        if let Some(dash_pos) = fields.iter().position(|&f| f == "-") {
-            if dash_pos + 2 < fields.len() {
-                let source = fields[dash_pos + 2];
-                if source.starts_with("/dev/") {
-                    if mount_point == "/home" {
-                        home_source = Some(source.to_string());
-                    } else if mount_point == "/" {
-                        root_source = Some(source.to_string());
-                    }
+        if let Some(dash_pos) = fields.iter().position(|&f| f == "-")
+            && dash_pos + 2 < fields.len()
+        {
+            let source = fields[dash_pos + 2];
+            if source.starts_with("/dev/") {
+                if mount_point == "/home" {
+                    home_source = Some(source.to_string());
+                } else if mount_point == "/" {
+                    root_source = Some(source.to_string());
                 }
             }
         }
@@ -293,13 +293,13 @@ fn parse_mem_info(content: &str) -> (u64, u64) {
 fn parse_net_dev(content: &str, target: &Option<String>) -> (u64, u64) {
     let (mut rx, mut tx) = (0, 0);
     for line in content.lines().skip(2) {
-        if let Some((name, stats)) = line.split_once(':') {
-            if target.as_ref().map_or(true, |s| name.trim() == s) {
-                let p: Vec<&str> = stats.split_whitespace().collect();
-                if p.len() >= 9 {
-                    rx += p[0].parse::<u64>().unwrap_or(0);
-                    tx += p[8].parse::<u64>().unwrap_or(0);
-                }
+        if let Some((name, stats)) = line.split_once(':')
+            && target.as_ref().is_none_or(|s| name.trim() == s)
+        {
+            let p: Vec<&str> = stats.split_whitespace().collect();
+            if p.len() >= 9 {
+                rx += p[0].parse::<u64>().unwrap_or(0);
+                tx += p[8].parse::<u64>().unwrap_or(0);
             }
         }
     }
@@ -309,7 +309,7 @@ fn parse_net_dev(content: &str, target: &Option<String>) -> (u64, u64) {
 fn parse_disk_io(content: &str, target: &Option<String>) -> (u64, u64) {
     for line in content.lines() {
         let p: Vec<&str> = line.split_whitespace().collect();
-        if p.len() >= 14 && target.as_ref().map_or(true, |t| p[2].contains(t)) {
+        if p.len() >= 14 && target.as_ref().is_none_or(|t| p[2].contains(t)) {
             return (
                 p[5].parse::<u64>().unwrap_or(0) * 512,
                 p[9].parse::<u64>().unwrap_or(0) * 512,

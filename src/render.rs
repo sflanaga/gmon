@@ -283,7 +283,7 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                     if h.len() <= pixel_w {
                         let step = r.width / (h.len() as f32 - 1.0);
                         for (i, &v) in h.iter().enumerate() {
-                            let y = (r.y + r.height) - ((v / mv).min(1.0).max(0.0) * r.height);
+                            let y = (r.y + r.height) - ((v / mv).clamp(0.0, 1.0) * r.height);
                             let x = r.x + i as f32 * step;
                             if i == 0 {
                                 b.move_to(Point::new(x, y));
@@ -304,8 +304,8 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                                 if v > hi { hi = v; }
                             }
                             let x = r.x + bin as f32;
-                            let y_hi = (r.y + r.height) - ((hi / mv).min(1.0).max(0.0) * r.height);
-                            let y_lo = (r.y + r.height) - ((lo / mv).min(1.0).max(0.0) * r.height);
+                            let y_hi = (r.y + r.height) - ((hi / mv).clamp(0.0, 1.0) * r.height);
+                            let y_lo = (r.y + r.height) - ((lo / mv).clamp(0.0, 1.0) * r.height);
                             if bin == 0 {
                                 b.move_to(Point::new(x, y_hi));
                             } else {
@@ -382,7 +382,7 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                 ly1 + 25.0,
             );
             draw_val(
-                format_throughput(*self.rates.get(0).unwrap_or(&0.0)),
+                format_throughput(self.rates.first().copied().unwrap_or(0.0)),
                 lx + col_w,
                 ly1,
             );
@@ -524,18 +524,18 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                         Point::new(left, sel_top),
                         Size::new(right - left, sel_bottom - sel_top),
                     ),
-                    Color::from_rgba(60.0 / 255.0, 120.0 / 255.0, 255.0 / 255.0, 0.15),
+                    Color::from_rgba(60.0 / 255.0, 120.0 / 255.0, 1.0, 0.15),
                 );
                 frame.stroke(
                     &Path::line(Point::new(left, sel_top), Point::new(left, sel_bottom)),
                     Stroke::default()
-                        .with_color(Color::from_rgba(100.0 / 255.0, 180.0 / 255.0, 255.0 / 255.0, 0.8))
+                        .with_color(Color::from_rgba(100.0 / 255.0, 180.0 / 255.0, 1.0, 0.8))
                         .with_width(1.5),
                 );
                 frame.stroke(
                     &Path::line(Point::new(right, sel_top), Point::new(right, sel_bottom)),
                     Stroke::default()
-                        .with_color(Color::from_rgba(100.0 / 255.0, 180.0 / 255.0, 255.0 / 255.0, 0.8))
+                        .with_color(Color::from_rgba(100.0 / 255.0, 180.0 / 255.0, 1.0, 0.8))
                         .with_width(1.5),
                 );
             }

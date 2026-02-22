@@ -392,14 +392,14 @@ impl Application for GmonApp {
                     self.line_cache.clear();
                     self.drag_cache.clear();
                 } else if !shift_now && self.shift_held {
-                    if let Some(was) = self.pre_shift_animations.take() {
-                        if !self.drag_zoom_occurred {
-                            self.animations_enabled = was;
-                            if was {
-                                self.grid_cache.clear();
-                                self.line_cache.clear();
-                                self.drag_cache.clear();
-                            }
+                    if let Some(was) = self.pre_shift_animations.take()
+                        && !self.drag_zoom_occurred
+                    {
+                        self.animations_enabled = was;
+                        if was {
+                            self.grid_cache.clear();
+                            self.line_cache.clear();
+                            self.drag_cache.clear();
                         }
                     }
                     self.drag_start_x = None;

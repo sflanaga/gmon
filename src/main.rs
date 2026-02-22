@@ -26,16 +26,14 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // Handle reset-daemon flag
-    if args.reset_daemon {
-        if let Ok(reader) = shm::ShmReader::attach() {
-            if reader.is_alive() {
-                let pid = reader.get_pid();
-                info!("Resetting daemon: killing PID {}...", pid);
-                let _ = Command::new("kill").arg(pid.to_string()).status();
-                // Give it a moment to die to avoid race with is_alive() check below
-                thread::sleep(Duration::from_millis(200));
-            }
-        }
+    if args.reset_daemon
+        && let Ok(reader) = shm::ShmReader::attach()
+        && let Some(pid) = reader.is_alive().then(|| reader.get_pid())
+    {
+        info!("Resetting daemon: killing PID {}...", pid);
+        let _ = Command::new("kill").arg(pid.to_string()).status();
+        // Give it a moment to die to avoid race with is_alive() check below
+        thread::sleep(Duration::from_millis(200));
         // We rely on the spawn logic below to detect the dead PID and cleanup the stale SHM file
     }
 
