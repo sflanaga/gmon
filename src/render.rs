@@ -300,19 +300,47 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                 get_slice(self.io_write),
             );
             let mut draw_lines = |r: Rectangle, data: Vec<(&Vec<f32>, Color, f32)>| {
+                let pixel_w = (r.width.ceil() as usize).max(1);
                 for (h, c, mv) in data {
                     if h.len() < 2 {
                         continue;
                     }
-                    let step = r.width / (h.len() as f32 - 1.0);
                     let mut b = Builder::new();
-                    for (i, &v) in h.iter().enumerate() {
-                        let y = (r.y + r.height) - ((v / mv).min(1.0).max(0.0) * r.height);
-                        let x = r.x + i as f32 * step;
-                        if i == 0 {
-                            b.move_to(Point::new(x, y));
-                        } else {
-                            b.line_to(Point::new(x, y));
+                    if h.len() <= pixel_w {
+                        let step = r.width / (h.len() as f32 - 1.0);
+                        for (i, &v) in h.iter().enumerate() {
+                            let y = (r.y + r.height) - ((v / mv).min(1.0).max(0.0) * r.height);
+                            let x = r.x + i as f32 * step;
+                            if i == 0 {
+                                b.move_to(Point::new(x, y));
+                            } else {
+                                b.line_to(Point::new(x, y));
+                            }
+                        }
+                    } else {
+                        let bins = pixel_w;
+                        let samples_per_bin = h.len() as f64 / bins as f64;
+                        for bin in 0..bins {
+                            let src_start = (bin as f64 * samples_per_bin) as usize;
+                            let src_end = (((bin + 1) as f64 * samples_per_bin) as usize).min(h.len());
+                            let slice = &h[src_start..src_end];
+                            let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+                            for &v in slice {
+                                if v < lo { lo = v; }
+                                if v > hi { hi = v; }
+                            }
+                            let x = r.x + bin as f32;
+                            let y_hi = (r.y + r.height) - ((hi / mv).min(1.0).max(0.0) * r.height);
+                            let y_lo = (r.y + r.height) - ((lo / mv).min(1.0).max(0.0) * r.height);
+                            if bin == 0 {
+                                b.move_to(Point::new(x, y_hi));
+                            } else {
+                                b.line_to(Point::new(x, y_hi));
+                            }
+                            if (y_hi - y_lo).abs() > 0.5 {
+                                b.line_to(Point::new(x, y_lo));
+                                b.line_to(Point::new(x, y_hi));
+                            }
                         }
                     }
                     frame.stroke(&b.build(), Stroke::default().with_color(c).with_width(1.8));
