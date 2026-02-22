@@ -96,14 +96,6 @@ impl SystemSampler {
         }
     }
 
-    pub fn net_source_name(&self) -> Option<String> {
-        self.net_source.clone()
-    }
-
-    pub fn io_source_name(&self) -> Option<String> {
-        self.io_source.clone()
-    }
-
     /// Read all sources and return the latest [`Sample`].
     pub fn sample(&mut self) -> Sample {
         // CPU

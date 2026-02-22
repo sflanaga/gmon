@@ -21,6 +21,7 @@ A lightweight, real-time system monitor built in Rust using the [iced](https://i
   - `Left`/`J` and `Right`/`K` scroll through the history buffer.
 - **Fullscreen** — press `F` to toggle fullscreen mode.
 - **Source listing** — `--list` / `-l` prints available network interfaces and disk devices with cumulative I/O counts, to help choose `-n` and `-i` values.
+- **Background Persistence** — The application runs a lightweight background daemon to collect data. Closing the GUI does not stop data collection; history is preserved in shared memory and instantly available upon reopening.
 
 ## Usage
 
@@ -38,6 +39,8 @@ cargo build --release
 | `-n`, `--net-source` | Network interface to monitor (omit for all) | all |
 | `-i`, `--io-source`  | Disk device name from `/proc/diskstats` (omit for auto-detect) | auto |
 | `-t`, `--time-mode`  | Time axis mode: `rel` (relative) or `abs` (absolute) | `rel` |
+| `--daemon`         | Run as a background collector daemon (headless) | — |
+| `-r`, `--reset-daemon` | Kill existing daemon and start a new one with provided args | — |
 | `-l`, `--list`       | List available network and disk sources, then exit | — |
 
 ### Examples
@@ -75,15 +78,35 @@ cargo build --release
 
 ## Architecture & Design Notes
 
-The codebase is split into four modules with clear separation of concerns.
+The codebase is split into five modules with clear separation of concerns, following a Daemon/Viewer architecture.
 
 ### `main.rs` — Entry Point
 
-A thin dispatcher: initialises `env_logger`, parses CLI arguments via `clap`, and either prints source listings or launches the GUI. No business logic lives here.
+A thin dispatcher. It parses CLI arguments and decides whether to:
+1.  Run as a **Daemon** (if `--daemon` is passed).
+2.  Run as a **GUI** (default). It attempts to attach to an existing daemon via shared memory. If none is found (or the daemon is dead), it automatically spawns a background daemon instance before launching the window.
 
-### `cli.rs` — Command-Line Interface
+### `shm.rs` — Shared Memory IPC
 
-Defines the `Cli` struct with `clap` derive macros. The `history_samples()` method is the only non-trivial logic: it parses the `-H` value, recognising plain integers as sample counts and `s`/`m`/`h` suffixed values as durations that get converted to sample counts based on the configured interval.
+Defines the memory layout used for communication between the Daemon and GUI.
+-   **Lock-free Ring Buffers**: Uses `AtomicUsize` head indices and generation counters to allow the daemon to write and the GUI to read concurrently without mutexes.
+-   **Persistence**: Data is stored in `/dev/shm` (on Linux), ensuring it survives GUI restarts.
+-   **`ShmWriter`**: Used by the daemon to write samples.
+-   **`ShmReader`**: Used by the GUI to read history.
+
+### `daemon.rs` — Collector Service
+
+The background process that gathers data.
+-   Runs the `SystemSampler` loop.
+-   Writes samples to Shared Memory.
+-   Designed to be lightweight and robust.
+
+### `gui.rs` — Application State & Event Loop
+
+Implements iced's `Application` trait on `SystemMonitor`.
+-   **`new()`** — Attaches to Shared Memory and performs an initial bulk read of history.
+-   **`update()`** — Polls for new samples from Shared Memory on every tick, updating the local display history.
+-   **Adaptive scaling** and **Render caches** logic remains here (see below).
 
 ### `metrics.rs` — Data Collection (Reusable API)
 
@@ -96,21 +119,6 @@ This module is designed to be reusable outside of the GUI application.
 - **`list_system_sources()`** — reads `/proc/net/dev` and `/proc/diskstats` to print available monitoring targets with cumulative I/O stats, helping users pick `-n` and `-i` values.
 - **Parsing helpers** — `parse_cpu_stat`, `parse_mem_info`, `parse_net_dev`, `parse_disk_io` each parse a single `/proc` file's content from a string buffer. They are pure functions (no I/O), making them straightforward to unit-test.
 - **`Sample`** — a plain data struct holding one point-in-time snapshot of all metrics. It is `Copy`, `Clone`, and `Default`.
-
-### `gui.rs` — Application State & Event Loop
-
-Implements iced's `Application` trait on `SystemMonitor`.
-
-- **`new()`** — resolves the history sample count, creates the `SystemSampler`, builds the info overlay text, and initialises all history buffers as zero-filled `VecDeque`s.
-- **`update()`** — handles two message types:
-  - `Tick` — samples metrics, pushes to history buffers, runs adaptive scaling, and clears render caches if the window is visible and animations are enabled.
-  - `EventOccurred` — dispatches keyboard and window events. Key handlers toggle view modes, scroll/zoom, and manage the info overlay.
-- **`subscription()`** — combines a periodic timer (for `Tick`) with a global event listener (for keyboard/window events).
-- **Adaptive scaling** (`update_scale`) — the Y-axis scale for network and I/O is a damped tracker:
-  - If the current maximum exceeds the scale, the scale jumps up immediately (responsiveness).
-  - If the current maximum drops below 70% of the scale, the scale shrinks to follow (avoids wasted space).
-  - A minimum floor of 1024 bytes prevents the scale from collapsing to zero during idle periods.
-  - The scale is computed from only the *visible* window of history, so zooming in can reveal finer detail.
 
 ### `render.rs` — Canvas Rendering
 
@@ -161,6 +169,7 @@ When run with `RUST_LOG=debug`, the renderer logs the computed layout widths eac
 | `clap` 4.4 | Command-line argument parsing (derive) |
 | `env_logger` 0.10 | Optional debug logging (activated via `RUST_LOG`) |
 | `chrono` 0.4 | Time formatting for absolute axis labels |
+| `shared_memory` 0.12 | Cross-platform shared memory support |
 
 ## Requirements
 

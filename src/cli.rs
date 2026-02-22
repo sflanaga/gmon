@@ -38,6 +38,13 @@ pub struct Cli {
     /// Time axis mode: rel (relative) or abs (wall-clock time)
     #[arg(short = 't', long, default_value = "rel", value_enum)]
     pub time_mode: TimeMode,
+    /// Run as a background collector daemon (headless).
+    #[arg(long)]
+    pub daemon: bool,
+    /// Reset (kill) the existing daemon and start a new one with the provided arguments.
+    #[arg(short = 'r', long)]
+    pub reset_daemon: bool,
+    /// List available network and disk sources, then exit.
     #[arg(short, long)]
     pub list: bool,
     #[arg(short, long, action = clap::ArgAction::HelpShort)]

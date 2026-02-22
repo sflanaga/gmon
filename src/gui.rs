@@ -9,8 +9,8 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use crate::cli::Cli;
-use crate::metrics::SystemSampler;
 use crate::render::GraphProgram;
+use crate::shm::ShmReader;
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -18,16 +18,27 @@ pub enum Message {
     EventOccurred(Event),
 }
 
-pub fn run(args: Cli) -> iced::Result {
+pub struct GuiFlags {
+    pub cli: Cli,
+    pub shm: ShmReader,
+}
+
+pub fn run(args: Cli, shm: ShmReader) -> iced::Result {
+    let defaults = Settings::<()>::default();
     SystemMonitor::run(Settings {
         antialiasing: true,
-        flags: args,
-        ..Settings::default()
+        flags: GuiFlags { cli: args, shm },
+        id: defaults.id,
+        window: defaults.window,
+        default_font: defaults.default_font,
+        default_text_size: defaults.default_text_size,
+        fonts: defaults.fonts,
     })
 }
 
 struct SystemMonitor {
-    sampler: SystemSampler,
+    shm_reader: ShmReader,
+    last_shm_head: usize,
     flags: Cli,
     history_len: usize,
 
@@ -76,18 +87,86 @@ impl Application for SystemMonitor {
     type Executor = executor::Default;
     type Message = Message;
     type Theme = iced::Theme;
-    type Flags = Cli;
+    type Flags = GuiFlags;
 
-    fn new(flags: Cli) -> (Self, Command<Message>) {
-        let history_len = flags.history_samples();
+    fn new(flags: GuiFlags) -> (Self, Command<Message>) {
+        // Sync interval from daemon to ensure time calculations are correct
+        let daemon_interval = flags.shm.get_interval();
+        let mut cli_flags = flags.cli.clone();
+        if cli_flags.interval != daemon_interval {
+            debug!("Syncing interval with daemon: {}ms -> {}ms", cli_flags.interval, daemon_interval);
+            cli_flags.interval = daemon_interval;
+        }
+
+        let history_len = cli_flags.history_samples();
         let mut zeroes = VecDeque::new();
         for _ in 0..history_len {
             zeroes.push_back(0.0);
         }
 
-        let sampler = SystemSampler::new(flags.interval, &flags.net_source, &flags.io_source);
+        // Initialize history from SHM
+        let (head, initial_samples) = flags.shm.read_recent(history_len);
+        
+        let mut monitor = SystemMonitor {
+            shm_reader: flags.shm,
+            last_shm_head: head,
+            flags: cli_flags,
+            history_len,
+            visible_len: 60,
+            scroll_offset: 0,
+            is_grid_view: false,
+            is_fullscreen: false,
+            animations_enabled: true,
+            show_info: false,
+            info_text: String::new(), // Set below
+            cursor_position: Point::ORIGIN,
+            shift_held: false,
+            drag_start_x: None,
+            drag_current_x: None,
+            window_width: 1024.0,
+            pre_shift_animations: None,
+            drag_zoom_occurred: false,
+            cpu_hist: zeroes.clone(),
+            mem_hist: zeroes.clone(),
+            net_down_hist: zeroes.clone(),
+            net_up_hist: zeroes.clone(),
+            io_read_hist: zeroes.clone(),
+            io_write_hist: zeroes.clone(),
+            current_rates: [0.0; 4],
+            net_scale: 1024.0,
+            io_scale: 1024.0,
+            grid_cache: Cache::default(),
+            line_cache: Cache::default(),
+            drag_cache: Cache::default(),
+            graph_x_bounds: Cell::new((0.0, 1024.0)),
+            tick_count: 0,
+            shift_tick_snapshot: 0,
+            is_visible: true,
+        };
 
-        let info_text = format!(
+        // Populate initial buffers
+        for s in initial_samples {
+            SystemMonitor::push_hist(&mut monitor.cpu_hist, s.0, history_len);
+            SystemMonitor::push_hist(&mut monitor.mem_hist, s.1, history_len);
+            SystemMonitor::push_hist(&mut monitor.net_down_hist, s.2, history_len);
+            SystemMonitor::push_hist(&mut monitor.net_up_hist, s.3, history_len);
+            SystemMonitor::push_hist(&mut monitor.io_read_hist, s.4, history_len);
+            SystemMonitor::push_hist(&mut monitor.io_write_hist, s.5, history_len);
+            monitor.current_rates = [s.2, s.3, s.4, s.5];
+        }
+
+        // Initialize scales based on history to avoid first-frame glitch
+        let max_visible_net = monitor
+            .get_visible_max(&monitor.net_down_hist)
+            .max(monitor.get_visible_max(&monitor.net_up_hist));
+        monitor.net_scale = SystemMonitor::update_scale(monitor.net_scale, max_visible_net);
+
+        let max_visible_io = monitor
+            .get_visible_max(&monitor.io_read_hist)
+            .max(monitor.get_visible_max(&monitor.io_write_hist));
+        monitor.io_scale = SystemMonitor::update_scale(monitor.io_scale, max_visible_io);
+
+        monitor.info_text = format!(
             "Keyboard Shortcuts:\n\
              \n\
              Q             Quit\n\
@@ -107,51 +186,14 @@ impl Application for SystemMonitor {
              History       {} samples ({})\n\
              Net source    {}\n\
              IO source     {}",
-            flags.interval,
+            monitor.flags.interval,
             history_len,
-            flags.history,
-            sampler.net_source_name().unwrap_or("all".into()),
-            sampler.io_source_name().unwrap_or("auto".into()),
+            monitor.flags.history,
+            monitor.flags.net_source.as_deref().unwrap_or("all"),
+            monitor.flags.io_source.as_deref().unwrap_or("auto"),
         );
 
-        (
-            SystemMonitor {
-                sampler,
-                history_len,
-                visible_len: 60,
-                scroll_offset: 0,
-                is_grid_view: false,
-                is_fullscreen: false,
-                animations_enabled: true,
-                show_info: false,
-                info_text,
-                cursor_position: Point::ORIGIN,
-                shift_held: false,
-                drag_start_x: None,
-                drag_current_x: None,
-                window_width: 1024.0,
-                pre_shift_animations: None,
-                drag_zoom_occurred: false,
-                cpu_hist: zeroes.clone(),
-                mem_hist: zeroes.clone(),
-                net_down_hist: zeroes.clone(),
-                net_up_hist: zeroes.clone(),
-                io_read_hist: zeroes.clone(),
-                io_write_hist: zeroes.clone(),
-                current_rates: [0.0; 4],
-                net_scale: 1024.0,
-                io_scale: 1024.0,
-                grid_cache: Cache::default(),
-                line_cache: Cache::default(),
-                drag_cache: Cache::default(),
-                graph_x_bounds: Cell::new((0.0, 1024.0)),
-                tick_count: 0,
-                shift_tick_snapshot: 0,
-                is_visible: true,
-                flags,
-            },
-            Command::none(),
-        )
+        (monitor, Command::none())
     }
 
     fn title(&self) -> String {
@@ -162,21 +204,21 @@ impl Application for SystemMonitor {
         match message {
             Message::Tick => {
                 self.tick_count += 1;
-                let s = self.sampler.sample();
+                
+                // Read new samples from SHM
+                let (new_head, samples) = self.shm_reader.read_since(self.last_shm_head);
+                self.last_shm_head = new_head;
 
-                Self::push_hist(&mut self.cpu_hist, s.cpu_usage, self.history_len);
-                Self::push_hist(&mut self.mem_hist, s.mem_usage, self.history_len);
-                Self::push_hist(&mut self.net_down_hist, s.net_rx_rate, self.history_len);
-                Self::push_hist(&mut self.net_up_hist, s.net_tx_rate, self.history_len);
-                Self::push_hist(&mut self.io_read_hist, s.io_read_rate, self.history_len);
-                Self::push_hist(&mut self.io_write_hist, s.io_write_rate, self.history_len);
-
-                self.current_rates = [
-                    s.net_rx_rate,
-                    s.net_tx_rate,
-                    s.io_read_rate,
-                    s.io_write_rate,
-                ];
+                for s in samples {
+                    Self::push_hist(&mut self.cpu_hist, s.0, self.history_len);
+                    Self::push_hist(&mut self.mem_hist, s.1, self.history_len);
+                    Self::push_hist(&mut self.net_down_hist, s.2, self.history_len);
+                    Self::push_hist(&mut self.net_up_hist, s.3, self.history_len);
+                    Self::push_hist(&mut self.io_read_hist, s.4, self.history_len);
+                    Self::push_hist(&mut self.io_write_hist, s.5, self.history_len);
+                    
+                    self.current_rates = [s.2, s.3, s.4, s.5];
+                }
 
                 // --- Adaptive Scaling Logic ---
                 let max_visible_net = self
