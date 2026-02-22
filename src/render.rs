@@ -49,6 +49,8 @@ pub struct GraphProgram<'a> {
     pub grid_cache: &'a Cache,
     pub line_cache: &'a Cache,
     pub animations_enabled: bool,
+    pub show_info: bool,
+    pub info_text: &'a str,
 }
 
 impl<'a> canvas::Program<Message> for GraphProgram<'a> {
@@ -265,10 +267,10 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                 });
             };
             draw_leg("CPU".into(), c_cpu, lx, ly1);
-            draw_leg("Mem".into(), c_mem, lx + col_w, ly1);
-            draw_leg("Net Down".into(), c_nd, lx + col_w * 2.0, ly1);
-            draw_leg("Net Up".into(), c_nu, lx, ly1 + 25.0);
-            draw_leg("Disk Read".into(), c_ir, lx + col_w, ly1 + 25.0);
+            draw_leg("Mem".into(), c_mem, lx, ly1 + 25.0);
+            draw_leg("Net Down".into(), c_nd, lx + col_w, ly1);
+            draw_leg("Net Up".into(), c_nu, lx + col_w, ly1 + 25.0);
+            draw_leg("Disk Read".into(), c_ir, lx + col_w * 2.0, ly1);
             draw_leg("Disk Write".into(), c_iw, lx + col_w * 2.0, ly1 + 25.0);
             
             if !self.animations_enabled {
@@ -280,6 +282,7 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                     ..Text::default()
                 });
             }
+
         });
 
         let line_geom = self.line_cache.draw(renderer, bounds.size(), |frame| {
@@ -354,29 +357,68 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
             draw_val(format!("{:.1}%", self.cpu.back().unwrap_or(&0.0)), lx, ly1);
             draw_val(
                 format!("{:.1}%", self.mem.back().unwrap_or(&0.0)),
-                lx + col_w,
-                ly1,
-            );
-            draw_val(
-                format_throughput(*self.rates.get(0).unwrap_or(&0.0)),
-                lx + col_w * 2.0,
-                ly1,
-            );
-            draw_val(
-                format_throughput(*self.rates.get(1).unwrap_or(&0.0)),
                 lx,
                 ly1 + 25.0,
             );
             draw_val(
-                format_throughput(*self.rates.get(2).unwrap_or(&0.0)),
+                format_throughput(*self.rates.get(0).unwrap_or(&0.0)),
+                lx + col_w,
+                ly1,
+            );
+            draw_val(
+                format_throughput(*self.rates.get(1).unwrap_or(&0.0)),
                 lx + col_w,
                 ly1 + 25.0,
+            );
+            draw_val(
+                format_throughput(*self.rates.get(2).unwrap_or(&0.0)),
+                lx + col_w * 2.0,
+                ly1,
             );
             draw_val(
                 format_throughput(*self.rates.get(3).unwrap_or(&0.0)),
                 lx + col_w * 2.0,
                 ly1 + 25.0,
             );
+
+            if self.show_info {
+                let pad = 40.0;
+                let box_w = bounds.width - pad * 2.0;
+                let box_h = bounds.height - pad * 2.0;
+                frame.fill(
+                    &Path::rectangle(Point::ORIGIN, frame.size()),
+                    Color::from_rgb8(10, 10, 15),
+                );
+                frame.stroke(
+                    &Path::rectangle(Point::new(pad, pad), Size::new(box_w, box_h)),
+                    Stroke::default().with_color(Color::from_rgb8(80, 80, 100)).with_width(1.5),
+                );
+                frame.fill_text(Text {
+                    content: "System Monitor \u{2014} Info".into(),
+                    position: Point::new(pad + 20.0, pad + 15.0),
+                    color: Color::from_rgb8(120, 180, 255),
+                    size: 18.0.into(),
+                    ..Text::default()
+                });
+                let line_h = 18.0;
+                let start_y = pad + 50.0;
+                for (i, line) in self.info_text.lines().enumerate() {
+                    frame.fill_text(Text {
+                        content: line.to_string(),
+                        position: Point::new(pad + 20.0, start_y + i as f32 * line_h),
+                        color: Color::from_rgb8(220, 220, 220),
+                        size: 13.0.into(),
+                        ..Text::default()
+                    });
+                }
+                frame.fill_text(Text {
+                    content: "Press I, ? or F1 to close".into(),
+                    position: Point::new(pad + 20.0, pad + box_h - 25.0),
+                    color: Color::from_rgb8(100, 100, 120),
+                    size: 11.0.into(),
+                    ..Text::default()
+                });
+            }
         });
         vec![grid_geom, line_geom]
     }
