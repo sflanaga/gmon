@@ -279,16 +279,20 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                     if h.len() < 2 {
                         continue;
                     }
-                    let mut b = Builder::new();
+                    let mut stroke_builder = Builder::new();
+                    let mut line_points: Vec<Point> = Vec::new();
+
                     if h.len() <= pixel_w {
                         let step = r.width / (h.len() as f32 - 1.0);
                         for (i, &v) in h.iter().enumerate() {
                             let y = (r.y + r.height) - ((v / mv).clamp(0.0, 1.0) * r.height);
                             let x = r.x + i as f32 * step;
+                            let pt = Point::new(x, y);
+                            line_points.push(pt);
                             if i == 0 {
-                                b.move_to(Point::new(x, y));
+                                stroke_builder.move_to(pt);
                             } else {
-                                b.line_to(Point::new(x, y));
+                                stroke_builder.line_to(pt);
                             }
                         }
                     } else {
@@ -300,24 +304,53 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                             let slice = &h[src_start..src_end];
                             let (mut lo, mut hi) = (f32::MAX, f32::MIN);
                             for &v in slice {
-                                if v < lo { lo = v; }
-                                if v > hi { hi = v; }
+                                if v < lo {
+                                    lo = v;
+                                }
+                                if v > hi {
+                                    hi = v;
+                                }
                             }
                             let x = r.x + bin as f32;
                             let y_hi = (r.y + r.height) - ((hi / mv).clamp(0.0, 1.0) * r.height);
                             let y_lo = (r.y + r.height) - ((lo / mv).clamp(0.0, 1.0) * r.height);
+
+                            let pt_hi = Point::new(x, y_hi);
+                            line_points.push(pt_hi);
+
                             if bin == 0 {
-                                b.move_to(Point::new(x, y_hi));
+                                stroke_builder.move_to(pt_hi);
                             } else {
-                                b.line_to(Point::new(x, y_hi));
+                                stroke_builder.line_to(pt_hi);
                             }
                             if (y_hi - y_lo).abs() > 0.5 {
-                                b.line_to(Point::new(x, y_lo));
-                                b.line_to(Point::new(x, y_hi));
+                                stroke_builder.line_to(Point::new(x, y_lo));
+                                stroke_builder.line_to(pt_hi);
                             }
                         }
                     }
-                    frame.stroke(&b.build(), Stroke::default().with_color(c).with_width(1.8));
+
+                    if line_points.len() >= 2 {
+                        let mut fill_builder = Builder::new();
+                        // Outline the line
+                        fill_builder.move_to(line_points[0]);
+                        for pt in line_points.iter().skip(1) {
+                            fill_builder.line_to(*pt);
+                        }
+                        // Close to baseline to create area fill
+                        let last = *line_points.last().unwrap();
+                        let first = line_points[0];
+                        let base_y = r.y + r.height;
+                        fill_builder.line_to(Point::new(last.x, base_y));
+                        fill_builder.line_to(Point::new(first.x, base_y));
+                        fill_builder.close();
+
+                        let mut fill_color = c;
+                        fill_color.a = 0.12;
+                        frame.fill(&fill_builder.build(), fill_color);
+
+                        frame.stroke(&stroke_builder.build(), Stroke::default().with_color(c).with_width(1.8));
+                    }
                 }
             };
             if self.is_grid_view {
