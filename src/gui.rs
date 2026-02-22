@@ -1,8 +1,10 @@
 use iced::widget::canvas::{Cache, Canvas};
 use iced::{
-    event, executor, keyboard, time, window, Application, Command, Element, Event, Length,
-    Settings, Subscription,
+    event, executor, keyboard, mouse, time, window, Application, Command, Element, Event, Length,
+    Point, Settings, Subscription,
 };
+use log::debug;
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::time::Duration;
 
@@ -52,9 +54,22 @@ struct SystemMonitor {
     show_info: bool,
     info_text: String,
 
+    // Mouse drag zoom
+    cursor_position: Point,
+    shift_held: bool,
+    drag_start_x: Option<f32>,
+    drag_current_x: Option<f32>,
+    window_width: f32,
+    pre_shift_animations: Option<bool>,
+    drag_zoom_occurred: bool,
+    graph_x_bounds: Cell<(f32, f32)>,
+    tick_count: usize,
+    shift_tick_snapshot: usize,
+
     // Render caches
     grid_cache: Cache,
     line_cache: Cache,
+    drag_cache: Cache,
 }
 
 impl Application for SystemMonitor {
@@ -80,7 +95,9 @@ impl Application for SystemMonitor {
              A             Toggle Animation (Pause/Resume)\n\
              F             Toggle Fullscreen\n\
              I / ? / F1    Toggle this Info Overlay\n\
+             R             Toggle fit-all / 1:2 sample:pixel zoom\n\
              + / -         Zoom In/Out (visible history)\n\
+             Shift+Drag    Select region to zoom into\n\
              Left / J      Scroll History Backward\n\
              Right / K     Scroll History Forward\n\
              \n\
@@ -108,6 +125,13 @@ impl Application for SystemMonitor {
                 animations_enabled: true,
                 show_info: false,
                 info_text,
+                cursor_position: Point::ORIGIN,
+                shift_held: false,
+                drag_start_x: None,
+                drag_current_x: None,
+                window_width: 1024.0,
+                pre_shift_animations: None,
+                drag_zoom_occurred: false,
                 cpu_hist: zeroes.clone(),
                 mem_hist: zeroes.clone(),
                 net_down_hist: zeroes.clone(),
@@ -119,6 +143,10 @@ impl Application for SystemMonitor {
                 io_scale: 1024.0,
                 grid_cache: Cache::default(),
                 line_cache: Cache::default(),
+                drag_cache: Cache::default(),
+                graph_x_bounds: Cell::new((0.0, 1024.0)),
+                tick_count: 0,
+                shift_tick_snapshot: 0,
                 is_visible: true,
                 flags,
             },
@@ -133,6 +161,7 @@ impl Application for SystemMonitor {
     fn update(&mut self, message: Message) -> Command<Message> {
         match message {
             Message::Tick => {
+                self.tick_count += 1;
                 let s = self.sampler.sample();
 
                 Self::push_hist(&mut self.cpu_hist, s.cpu_usage, self.history_len);
@@ -164,14 +193,23 @@ impl Application for SystemMonitor {
                 if self.is_visible && self.animations_enabled {
                     self.line_cache.clear();
                     self.grid_cache.clear();
+                    self.drag_cache.clear();
                 }
             }
             Message::EventOccurred(Event::Window(_, window_event)) => match window_event {
-                window::Event::Focused
-                | window::Event::Moved { .. }
-                | window::Event::Resized { .. } => {
+                window::Event::Resized { width, .. } => {
+                    self.window_width = width as f32;
                     self.is_visible = true;
                     self.grid_cache.clear();
+                    self.drag_cache.clear();
+                    if self.animations_enabled {
+                        self.line_cache.clear();
+                    }
+                }
+                window::Event::Focused | window::Event::Moved { .. } => {
+                    self.is_visible = true;
+                    self.grid_cache.clear();
+                    self.drag_cache.clear();
                     if self.animations_enabled {
                         self.line_cache.clear();
                     }
@@ -200,6 +238,7 @@ impl Application for SystemMonitor {
                         self.is_fullscreen = !self.is_fullscreen;
                         self.grid_cache.clear();
                         self.line_cache.clear();
+                        self.drag_cache.clear();
                         return window::change_mode(
                             window::Id::MAIN,
                             if self.is_fullscreen {
@@ -208,6 +247,18 @@ impl Application for SystemMonitor {
                                 window::Mode::Windowed
                             },
                         );
+                    }
+                    keyboard::Key::Character("r") | keyboard::Key::Character("R") => {
+                        if self.visible_len == self.history_len {
+                            let (gl, gr) = self.graph_x_bounds.get();
+                            let graph_px = (gr - gl).max(1.0) as usize;
+                            self.visible_len = (graph_px / 2).max(10);
+                        } else {
+                            self.visible_len = self.history_len;
+                        }
+                        self.scroll_offset = 0;
+                        debug!("R-key: visible_len={} history_len={}", self.visible_len, self.history_len);
+                        needs_clear = true;
                     }
                     keyboard::Key::Character("=") => {
                         self.visible_len = (self.visible_len / 2).max(10);
@@ -247,6 +298,94 @@ impl Application for SystemMonitor {
                 if needs_clear && self.is_visible {
                     self.grid_cache.clear();
                     self.line_cache.clear();
+                    self.drag_cache.clear();
+                }
+            }
+            Message::EventOccurred(Event::Keyboard(keyboard::Event::ModifiersChanged(m))) => {
+                let shift_now = m.shift();
+                if shift_now && !self.shift_held {
+                    self.pre_shift_animations = Some(self.animations_enabled);
+                    self.drag_zoom_occurred = false;
+                    self.animations_enabled = false;
+                    self.shift_tick_snapshot = self.tick_count;
+                    let (gl, gr) = self.graph_x_bounds.get();
+                    debug!("SHIFT pressed: graph_x_bounds=({:.1}, {:.1}) visible_len={} scroll_offset={} tick={}",
+                        gl, gr, self.visible_len, self.scroll_offset, self.tick_count);
+                    self.grid_cache.clear();
+                    self.line_cache.clear();
+                    self.drag_cache.clear();
+                } else if !shift_now && self.shift_held {
+                    if let Some(was) = self.pre_shift_animations.take() {
+                        if !self.drag_zoom_occurred {
+                            self.animations_enabled = was;
+                            if was {
+                                self.grid_cache.clear();
+                                self.line_cache.clear();
+                                self.drag_cache.clear();
+                            }
+                        }
+                    }
+                    self.drag_start_x = None;
+                    self.drag_current_x = None;
+                }
+                self.shift_held = shift_now;
+            }
+            Message::EventOccurred(Event::Mouse(mouse::Event::CursorMoved { position })) => {
+                self.cursor_position = position;
+                if self.drag_start_x.is_some() {
+                    self.drag_current_x = Some(position.x);
+                    self.drag_cache.clear();
+                }
+            }
+            Message::EventOccurred(Event::Mouse(mouse::Event::ButtonPressed(
+                mouse::Button::Left,
+            ))) => {
+                if self.shift_held {
+                    debug!("DRAG START: cursor_x={:.1}", self.cursor_position.x);
+                    self.drag_start_x = Some(self.cursor_position.x);
+                    self.drag_current_x = Some(self.cursor_position.x);
+                    self.drag_cache.clear();
+                }
+            }
+            Message::EventOccurred(Event::Mouse(mouse::Event::ButtonReleased(
+                mouse::Button::Left,
+            ))) => {
+                if let Some(start_x) = self.drag_start_x.take() {
+                    let end_x = self.drag_current_x.take().unwrap_or(start_x);
+                    let (graph_left, graph_right) = self.graph_x_bounds.get();
+                    let graph_w = graph_right - graph_left;
+                    let drift = self.tick_count.saturating_sub(self.shift_tick_snapshot);
+                    debug!("DRAG END: start_x={:.1} end_x={:.1} graph_left={:.1} graph_right={:.1} graph_w={:.1} drift={}",
+                        start_x, end_x, graph_left, graph_right, graph_w, drift);
+                    debug!("  BEFORE: visible_len={} scroll_offset={} history_len={}",
+                        self.visible_len, self.scroll_offset, self.history_len);
+                    if graph_w > 1.0 {
+                        let x1 = start_x.min(end_x);
+                        let x2 = start_x.max(end_x);
+                        let f_left: f32 = ((x1 - graph_left) / graph_w).clamp(0.0, 1.0);
+                        let f_right: f32 = ((x2 - graph_left) / graph_w).clamp(0.0, 1.0);
+                        debug!("  fractions: f_left={:.4} f_right={:.4} span={:.4}",
+                            f_left, f_right, f_right - f_left);
+                        if (f_right - f_left) > 0.01 {
+                            let base_scroll = self.scroll_offset
+                                + ((1.0 - f_right) * self.visible_len as f32) as usize;
+                            let new_scroll = base_scroll + drift;
+                            let new_visible =
+                                ((f_right - f_left) * self.visible_len as f32).ceil() as usize;
+                            debug!("  computed: base_scroll={} +drift={} => new_scroll={} new_visible={}",
+                                base_scroll, drift, new_scroll, new_visible);
+                            self.visible_len = new_visible.max(10);
+                            self.scroll_offset =
+                                new_scroll.min(self.history_len.saturating_sub(self.visible_len));
+                            debug!("  AFTER: visible_len={} scroll_offset={}",
+                                self.visible_len, self.scroll_offset);
+                        }
+                    }
+                    self.drag_zoom_occurred = true;
+                    self.pre_shift_animations = None;
+                    self.grid_cache.clear();
+                    self.line_cache.clear();
+                    self.drag_cache.clear();
                 }
             }
             _ => {}
@@ -274,6 +413,12 @@ impl Application for SystemMonitor {
             animations_enabled: self.animations_enabled,
             show_info: self.show_info,
             info_text: &self.info_text,
+            drag_highlight: match (self.drag_start_x, self.drag_current_x) {
+                (Some(a), Some(b)) => Some((a, b)),
+                _ => None,
+            },
+            drag_cache: &self.drag_cache,
+            graph_x_bounds: &self.graph_x_bounds,
         })
         .width(Length::Fill)
         .height(Length::Fill)

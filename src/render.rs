@@ -3,23 +3,24 @@ use iced::widget::canvas::path::Builder;
 use iced::widget::canvas::{self, Cache, Geometry, Path, Stroke, Text};
 use iced::{Color, Point, Rectangle, Size};
 use log::debug;
+use std::cell::Cell;
 use std::collections::VecDeque;
 
 use crate::gui::Message;
 
 // Layout Constants
-const PADDING: f32 = 20.0;
-const BOTTOM_LEGEND_HEIGHT: f32 = 120.0;
-const AXIS_PAD: f32 = 8.0;
+pub const PADDING: f32 = 20.0;
+pub const BOTTOM_LEGEND_HEIGHT: f32 = 120.0;
+pub const AXIS_PAD: f32 = 8.0;
 
 /// Estimate rendered text width from character count and font size.
 /// Uses ~0.6 average character width ratio for default sans-serif.
-fn estimate_text_width(text: &str, font_size: f32) -> f32 {
+pub fn estimate_text_width(text: &str, font_size: f32) -> f32 {
     text.len() as f32 * font_size * 0.6
 }
 
 /// Compute the max label width across all tick marks for a given axis scale.
-fn axis_label_max_width(max_val: f32, font_size: f32) -> f32 {
+pub fn axis_label_max_width(max_val: f32, font_size: f32) -> f32 {
     (0..=4)
         .map(|i| {
             let txt = if max_val == 100.0 {
@@ -51,6 +52,9 @@ pub struct GraphProgram<'a> {
     pub animations_enabled: bool,
     pub show_info: bool,
     pub info_text: &'a str,
+    pub drag_highlight: Option<(f32, f32)>,
+    pub drag_cache: &'a Cache,
+    pub graph_x_bounds: &'a Cell<(f32, f32)>,
 }
 
 impl<'a> canvas::Program<Message> for GraphProgram<'a> {
@@ -170,6 +174,8 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
         }
 
         let grid_geom = self.grid_cache.draw(renderer, bounds.size(), |frame| {
+            let r0 = &grid_layout[0].0;
+            self.graph_x_bounds.set((r0.x, r0.x + r0.width));
             frame.fill(
                 &Path::rectangle(Point::ORIGIN, frame.size()),
                 Color::from_rgb8(15, 15, 20),
@@ -276,9 +282,9 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
             if !self.animations_enabled {
                 frame.fill_text(Text {
                     content: "PAUSED".into(),
-                    position: Point::new(bounds.width - 80.0, 10.0),
+                    position: Point::new(bounds.width / 2.0 - 40.0, bounds.height - 20.0),
                     color: Color::from_rgb(1.0, 0.5, 0.0),
-                    size: 16.0.into(),
+                    size: 18.0.into(),
                     ..Text::default()
                 });
             }
@@ -448,7 +454,30 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                 });
             }
         });
-        vec![grid_geom, line_geom]
+        let drag_geom = self.drag_cache.draw(renderer, bounds.size(), |frame| {
+            if let Some((x1, x2)) = self.drag_highlight {
+                let left = x1.min(x2);
+                let right = x1.max(x2);
+                let sel_top = PADDING;
+                let sel_bottom = bounds.height - PADDING - BOTTOM_LEGEND_HEIGHT;
+                frame.fill(
+                    &Path::rectangle(
+                        Point::new(left, sel_top),
+                        Size::new(right - left, sel_bottom - sel_top),
+                    ),
+                    Color::from_rgba8(60, 120, 255, 0.15),
+                );
+                frame.stroke(
+                    &Path::line(Point::new(left, sel_top), Point::new(left, sel_bottom)),
+                    Stroke::default().with_color(Color::from_rgba8(100, 180, 255, 0.8)).with_width(1.5),
+                );
+                frame.stroke(
+                    &Path::line(Point::new(right, sel_top), Point::new(right, sel_bottom)),
+                    Stroke::default().with_color(Color::from_rgba8(100, 180, 255, 0.8)).with_width(1.5),
+                );
+            }
+        });
+        vec![grid_geom, line_geom, drag_geom]
     }
 }
 
