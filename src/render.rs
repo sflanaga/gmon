@@ -12,11 +12,26 @@ use crate::gui::Message;
 
 // Layout Constants
 pub const PADDING: f32 = 20.0;
-pub const BOTTOM_LEGEND_HEIGHT: f32 = 120.0;
+pub const BOTTOM_LEGEND_HEIGHT: f32 = 140.0;
 pub const AXIS_PAD: f32 = 8.0;
 
+// ── Colour palette ──────────────────────────────────────────────────────────
+// System
+pub const C_CPU: Color  = Color { r: 1.0, g: 0.31, b: 0.31, a: 1.0 };   // Red
+pub const C_MEM: Color  = Color { r: 0.82, g: 0.50, b: 1.0,  a: 1.0 };  // Purple
+pub const C_ND:  Color  = Color { r: 0.0, g: 1.0, b: 1.0, a: 1.0 };     // Cyan
+pub const C_NU:  Color  = Color { r: 0.20, g: 0.39, b: 1.0, a: 1.0 };   // Blue
+pub const C_IR:  Color  = Color { r: 1.0, g: 1.0, b: 0.0, a: 1.0 };     // Yellow
+pub const C_IW:  Color  = Color { r: 1.0, g: 0.71, b: 0.0, a: 1.0 };    // Orange
+// GPU
+pub const C_GPU:     Color = Color { r: 0.0, g: 0.86, b: 0.39, a: 1.0 }; // Green
+pub const C_GPU_MEM: Color = Color { r: 1.0, g: 0.39, b: 0.78, a: 1.0 }; // Pink
+pub const C_DECODER: Color = Color { r: 0.0, g: 0.78, b: 0.71, a: 1.0 }; // Teal
+pub const C_TEMP:    Color = Color { r: 1.0, g: 0.47, b: 0.24, a: 1.0 }; // Warm orange
+pub const C_FAN:     Color = Color { r: 0.39, g: 0.71, b: 1.0, a: 1.0 }; // Light blue
+pub const C_POWER:   Color = Color { r: 0.71, g: 1.0, b: 0.0,  a: 1.0 }; // Lime
+
 /// Estimate rendered text width from character count and font size.
-/// Uses ~0.6 average character width ratio for default sans-serif.
 pub fn estimate_text_width(text: &str, font_size: f32) -> f32 {
     text.len() as f32 * font_size * 0.6
 }
@@ -36,15 +51,31 @@ pub fn axis_label_max_width(max_val: f32, font_size: f32) -> f32 {
 }
 
 pub struct GraphProgram<'a> {
+    // System history
     pub cpu: &'a VecDeque<f32>,
     pub mem: &'a VecDeque<f32>,
     pub net_down: &'a VecDeque<f32>,
     pub net_up: &'a VecDeque<f32>,
     pub io_read: &'a VecDeque<f32>,
     pub io_write: &'a VecDeque<f32>,
+    // GPU history
+    pub gpu_usage: &'a VecDeque<f32>,
+    pub gpu_mem: &'a VecDeque<f32>,
+    pub gpu_decoder: &'a VecDeque<f32>,
+    pub gpu_temp: &'a VecDeque<f32>,
+    pub gpu_fan: &'a VecDeque<f32>,
+    pub gpu_power: &'a VecDeque<f32>,
+    // Current values for legend
     pub rates: [f32; 4],
+    pub current_gpu: [f32; 6],
+    // Scales
     pub net_scale: f32,
     pub io_scale: f32,
+    pub gpu_mem_scale: f32,
+    pub gpu_power_scale: f32,
+    // Visibility: 0=CPU/Mem, 1=IO, 2=Net, 3=GPU, 4=GPU Detail
+    pub visible_groups: [bool; 5],
+    // Misc
     pub interval: u64,
     pub scroll_offset: usize,
     pub is_grid_view: bool,
@@ -70,112 +101,125 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
         bounds: Rectangle,
         _cu: Cursor,
     ) -> Vec<Geometry> {
-        let c_cpu = Color::from_rgb8(255, 80, 80);
-        let c_mem = Color::from_rgb8(208, 128, 255);
-        let c_nd = Color::from_rgb8(0, 255, 255);
-        let c_nu = Color::from_rgb8(50, 100, 255);
-        let c_ir = Color::from_rgb8(255, 255, 0);
-        let c_iw = Color::from_rgb8(255, 180, 0);
-
+        let vis = self.visible_groups;
         let max_n = self.net_scale;
         let max_i = self.io_scale;
+        let max_gm = self.gpu_mem_scale;
+        let max_gp = self.gpu_power_scale;
 
         let font_size: f32 = 10.0;
         let pct_w = axis_label_max_width(100.0, font_size);
         let net_w = axis_label_max_width(max_n, font_size);
-        let io_w = axis_label_max_width(max_i, font_size);
+        let io_w  = axis_label_max_width(max_i, font_size);
+        let gm_w  = axis_label_max_width(max_gm, font_size);
+        let gp_w  = axis_label_max_width(max_gp, font_size);
 
-        let mut grid_layout = Vec::new();
-        // Computed layout widths depend on view mode
+        // grid_layout: Vec<(rect, title, axes_vec)>
+        //   axes entry: (is_left, max_val, colour, offset_from_edge)
+        let mut grid_layout: Vec<(Rectangle, &str, Vec<(bool, f32, Color, f32)>)> = Vec::new();
+
         let left_axis_w;
+
         if self.is_grid_view {
-            // Grid: left panels have left axes; right-bottom has a right axis.
-            // The column gap must fit the right-column's left axis labels.
-            let left_col_label_w = pct_w.max(net_w);
-            left_axis_w = left_col_label_w + AXIS_PAD * 2.0;
-            let col_gap = pct_w + AXIS_PAD * 2.0;
-            let right_axis_w = io_w + AXIS_PAD * 2.0;
+            // ── Dynamic grid: one panel per visible group ──────────
+            let visible_indices: Vec<usize> = (0..5).filter(|&i| vis[i]).collect();
+            let n = visible_indices.len().max(1);
+            let cols = match n { 1 => 1, 2 => 2, 3 | 4 => 2, _ => 3 };
+            let rows = n.div_ceil(cols);
 
-            debug!(
-                "grid layout: left_axis_w={:.1} col_gap={:.1} right_axis_w={:.1} (pct_w={:.1} net_w={:.1} io_w={:.1})",
-                left_axis_w, col_gap, right_axis_w, pct_w, net_w, io_w
-            );
+            let gap = 10.0;
+            let usable_w = bounds.width - PADDING * 2.0;
+            let usable_h = bounds.height - BOTTOM_LEGEND_HEIGHT - PADDING * 2.0;
+            let cell_w = (usable_w - gap * (cols as f32 - 1.0).max(0.0)) / cols as f32;
+            let cell_h = (usable_h - gap * (rows as f32 - 1.0).max(0.0)) / rows as f32;
 
-            let usable_w =
-                bounds.width - (PADDING * 2.0) - left_axis_w - col_gap - right_axis_w;
-            let cell_w = usable_w / 2.0;
-            let cell_h = (bounds.height - BOTTOM_LEGEND_HEIGHT - PADDING * 3.0) / 2.0;
+            // We'll set left_axis_w to the max across panels for the graph_x_bounds reference
+            let mut max_panel_left = 0.0_f32;
 
-            grid_layout.push((
-                Rectangle {
-                    x: PADDING + left_axis_w,
-                    y: PADDING,
-                    width: cell_w,
-                    height: cell_h,
-                },
-                "CPU (%)",
-                vec![(true, 100.0, c_cpu, 0.0)],
-            ));
-            grid_layout.push((
-                Rectangle {
-                    x: PADDING + left_axis_w,
-                    y: PADDING * 2.0 + cell_h,
-                    width: cell_w,
-                    height: cell_h,
-                },
-                "NETWORK",
-                vec![(true, max_n, c_nd, 0.0)],
-            ));
+            for (idx, &group) in visible_indices.iter().enumerate() {
+                let col = idx % cols;
+                let row = idx / cols;
+                let cell_x = PADDING + (cell_w + gap) * col as f32;
+                let cell_y = PADDING + (cell_h + gap) * row as f32;
 
-            let right_x = PADDING + left_axis_w + cell_w + col_gap;
-            grid_layout.push((
-                Rectangle {
-                    x: right_x,
-                    y: PADDING,
-                    width: cell_w,
+                let (title, axes): (&str, Vec<(bool, f32, Color, f32)>) = match group {
+                    0 => ("CPU / MEM", vec![(true, 100.0, Color::WHITE, 0.0)]),
+                    1 => ("DISK IO",   vec![(true, max_i, C_IR, 0.0)]),
+                    2 => ("NETWORK",   vec![(true, max_n, C_ND, 0.0)]),
+                    3 => ("GPU",       vec![(true, 100.0, Color::WHITE, 0.0), (false, max_gm, C_GPU_MEM, 0.0)]),
+                    4 => ("GPU DETAIL", vec![(true, 100.0, Color::WHITE, 0.0), (false, max_gp, C_POWER, 0.0)]),
+                    _ => unreachable!(),
+                };
+
+                let panel_left_w = axes.iter()
+                    .filter(|(l, _, _, _)| *l)
+                    .map(|(_, mv, _, _)| axis_label_max_width(*mv, font_size))
+                    .fold(0.0_f32, f32::max)
+                    + AXIS_PAD * 2.0;
+                let panel_right_w = {
+                    let w = axes.iter()
+                        .filter(|(l, _, _, _)| !*l)
+                        .map(|(_, mv, _, _)| axis_label_max_width(*mv, font_size))
+                        .fold(0.0_f32, f32::max);
+                    if w > 0.0 { w + AXIS_PAD * 2.0 } else { 0.0 }
+                };
+
+                if panel_left_w > max_panel_left { max_panel_left = panel_left_w; }
+
+                let rect = Rectangle {
+                    x: cell_x + panel_left_w,
+                    y: cell_y,
+                    width: (cell_w - panel_left_w - panel_right_w).max(20.0),
                     height: cell_h,
-                },
-                "RAM (%)",
-                vec![(true, 100.0, c_mem, 0.0)],
-            ));
-            grid_layout.push((
-                Rectangle {
-                    x: right_x,
-                    y: PADDING * 2.0 + cell_h,
-                    width: cell_w,
-                    height: cell_h,
-                },
-                "DISK IO",
-                vec![(false, max_i, c_ir, 0.0)],
-            ));
+                };
+                grid_layout.push((rect, title, axes));
+            }
+            left_axis_w = max_panel_left;
         } else {
-            // Single view: left has %, right has net + IO side by side
-            left_axis_w = pct_w + AXIS_PAD * 2.0;
-            let io_offset = net_w + AXIS_PAD;
-            let right_axis_w = AXIS_PAD + net_w + AXIS_PAD + io_w + AXIS_PAD;
+            // ── Single overlay view ───────────────────────────────
+            // Left axis: % if any percentage group is visible
+            let has_pct = vis[0] || vis[3] || vis[4];
+            left_axis_w = if has_pct { pct_w + AXIS_PAD * 2.0 } else { AXIS_PAD };
+
+            // Right axes — accumulated from right edge
+            let mut right_offset: f32 = 0.0;
+            let mut axes = Vec::new();
+            if has_pct {
+                axes.push((true, 100.0, Color::WHITE, 0.0));
+            }
+            if vis[2] {
+                axes.push((false, max_n, C_ND, right_offset));
+                right_offset += net_w + AXIS_PAD;
+            }
+            if vis[1] {
+                axes.push((false, max_i, C_IR, right_offset));
+                right_offset += io_w + AXIS_PAD;
+            }
+            if vis[3] {
+                axes.push((false, max_gm, C_GPU_MEM, right_offset));
+                right_offset += gm_w + AXIS_PAD;
+            }
+            if vis[4] {
+                axes.push((false, max_gp, C_POWER, right_offset));
+                right_offset += gp_w + AXIS_PAD;
+            }
+            let right_axis_w = right_offset + AXIS_PAD;
 
             debug!(
-                "single layout: left_axis_w={:.1} right_axis_w={:.1} io_offset={:.1} (pct_w={:.1} net_w={:.1} io_w={:.1})",
-                left_axis_w, right_axis_w, io_offset, pct_w, net_w, io_w
+                "single layout: left_axis_w={:.1} right_axis_w={:.1} (pct_w={:.1} net_w={:.1} io_w={:.1} gm_w={:.1} gp_w={:.1})",
+                left_axis_w, right_axis_w, pct_w, net_w, io_w, gm_w, gp_w
             );
 
             let graph_rect = Rectangle {
                 x: PADDING + left_axis_w,
                 y: PADDING,
-                width: bounds.width - (PADDING * 2.0) - left_axis_w - right_axis_w,
-                height: bounds.height - (PADDING * 2.0) - BOTTOM_LEGEND_HEIGHT,
+                width: (bounds.width - PADDING * 2.0 - left_axis_w - right_axis_w).max(20.0),
+                height: bounds.height - PADDING * 2.0 - BOTTOM_LEGEND_HEIGHT,
             };
-            grid_layout.push((
-                graph_rect,
-                "",
-                vec![
-                    (true, 100.0, Color::WHITE, 0.0),
-                    (false, max_n, c_nd, 0.0),
-                    (false, max_i, c_ir, io_offset),
-                ],
-            ));
+            grid_layout.push((graph_rect, "", axes));
         }
 
+        // ── Grid / axes geometry (cached) ───────────────────────
         let grid_geom = self.grid_cache.draw(renderer, bounds.size(), |frame| {
             let r0 = &grid_layout[0].0;
             self.graph_x_bounds.set((r0.x, r0.x + r0.width));
@@ -183,8 +227,7 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                 &Path::rectangle(Point::ORIGIN, frame.size()),
                 Color::from_rgb8(15, 15, 20),
             );
-            
-            // Calculate time values considering zoom and scroll offset
+
             let total_visible_seconds = (self.visible_len as f64 * self.interval as f64) / 1000.0;
             let scroll_seconds = (self.scroll_offset as f64 * self.interval as f64) / 1000.0;
             let now = Local::now();
@@ -203,7 +246,7 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                         ..Text::default()
                     });
                 }
-                
+
                 for i in 0..=4 {
                     let y = rect.y + (rect.height * (1.0 - i as f32 / 4.0));
                     frame.stroke(
@@ -236,14 +279,17 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                 for i in 0..=time_steps {
                     let ratio = i as f32 / time_steps as f32;
                     let x = rect.x + (rect.width * ratio);
-                    
+
                     let time_val = scroll_seconds + (total_visible_seconds * (1.0 - ratio as f64));
-                    
+
                     let label = format_time_label(time_val, total_visible_seconds, self.time_mode, &now);
-                    
+
                     frame.stroke(
-                        &Path::line(Point::new(x, rect.y + rect.height), Point::new(x, rect.y + rect.height + 5.0)),
-                         Stroke::default().with_color(Color::from_rgb8(100, 100, 100))
+                        &Path::line(
+                            Point::new(x, rect.y + rect.height),
+                            Point::new(x, rect.y + rect.height + 5.0),
+                        ),
+                        Stroke::default().with_color(Color::from_rgb8(100, 100, 100)),
                     );
 
                     frame.fill_text(Text {
@@ -255,30 +301,34 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                     });
                 }
             }
-
-
         });
 
+        // ── Line + legend geometry (cached) ──────────────────────
         let line_geom = self.line_cache.draw(renderer, bounds.size(), |frame| {
             let get_slice = |b: &VecDeque<f32>| -> Vec<f32> {
                 let end = b.len().saturating_sub(self.scroll_offset);
                 let start = end.saturating_sub(self.visible_len);
                 b.iter().skip(start).take(end - start).cloned().collect()
             };
-            let (d_cpu, d_mem, d_nd, d_nu, d_ir, d_iw) = (
-                get_slice(self.cpu),
-                get_slice(self.mem),
-                get_slice(self.net_down),
-                get_slice(self.net_up),
-                get_slice(self.io_read),
-                get_slice(self.io_write),
-            );
+            // System slices
+            let d_cpu = get_slice(self.cpu);
+            let d_mem = get_slice(self.mem);
+            let d_nd  = get_slice(self.net_down);
+            let d_nu  = get_slice(self.net_up);
+            let d_ir  = get_slice(self.io_read);
+            let d_iw  = get_slice(self.io_write);
+            // GPU slices
+            let d_gpu  = get_slice(self.gpu_usage);
+            let d_gm   = get_slice(self.gpu_mem);
+            let d_dec  = get_slice(self.gpu_decoder);
+            let d_temp = get_slice(self.gpu_temp);
+            let d_fan  = get_slice(self.gpu_fan);
+            let d_pow  = get_slice(self.gpu_power);
+
             let mut draw_lines = |r: Rectangle, data: Vec<(&Vec<f32>, Color, f32)>| {
                 let pixel_w = (r.width.ceil() as usize).max(1);
                 for (h, c, mv) in data {
-                    if h.len() < 2 {
-                        continue;
-                    }
+                    if h.len() < 2 { continue; }
                     let mut stroke_builder = Builder::new();
                     let mut line_points: Vec<Point> = Vec::new();
 
@@ -289,11 +339,7 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                             let x = r.x + i as f32 * step;
                             let pt = Point::new(x, y);
                             line_points.push(pt);
-                            if i == 0 {
-                                stroke_builder.move_to(pt);
-                            } else {
-                                stroke_builder.line_to(pt);
-                            }
+                            if i == 0 { stroke_builder.move_to(pt); } else { stroke_builder.line_to(pt); }
                         }
                     } else {
                         let bins = pixel_w;
@@ -303,26 +349,17 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                             let src_end = (((bin + 1) as f64 * samples_per_bin) as usize).min(h.len());
                             let slice = &h[src_start..src_end];
                             let (mut lo, mut hi) = (f32::MAX, f32::MIN);
-                            for &v in slice {
-                                if v < lo {
-                                    lo = v;
-                                }
-                                if v > hi {
-                                    hi = v;
-                                }
-                            }
+                            #[allow(clippy::possible_missing_else)]
+                    for &v in slice {
+                        if v < lo { lo = v; }
+                        if v > hi { hi = v; }
+                    }
                             let x = r.x + bin as f32;
                             let y_hi = (r.y + r.height) - ((hi / mv).clamp(0.0, 1.0) * r.height);
                             let y_lo = (r.y + r.height) - ((lo / mv).clamp(0.0, 1.0) * r.height);
-
                             let pt_hi = Point::new(x, y_hi);
                             line_points.push(pt_hi);
-
-                            if bin == 0 {
-                                stroke_builder.move_to(pt_hi);
-                            } else {
-                                stroke_builder.line_to(pt_hi);
-                            }
+                            if bin == 0 { stroke_builder.move_to(pt_hi); } else { stroke_builder.line_to(pt_hi); }
                             if (y_hi - y_lo).abs() > 0.5 {
                                 stroke_builder.line_to(Point::new(x, y_lo));
                                 stroke_builder.line_to(pt_hi);
@@ -332,12 +369,8 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
 
                     if line_points.len() >= 2 {
                         let mut fill_builder = Builder::new();
-                        // Outline the line
                         fill_builder.move_to(line_points[0]);
-                        for pt in line_points.iter().skip(1) {
-                            fill_builder.line_to(*pt);
-                        }
-                        // Close to baseline to create area fill
+                        for pt in line_points.iter().skip(1) { fill_builder.line_to(*pt); }
                         let last = *line_points.last().unwrap();
                         let first = line_points[0];
                         let base_y = r.y + r.height;
@@ -348,39 +381,67 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                         let mut fill_color = c;
                         fill_color.a = 0.12;
                         frame.fill(&fill_builder.build(), fill_color);
-
                         frame.stroke(&stroke_builder.build(), Stroke::default().with_color(c).with_width(1.8));
                     }
                 }
             };
+
+            // ── Draw series on panels ────────────────────────────
             if self.is_grid_view {
-                draw_lines(grid_layout[0].0, vec![(&d_cpu, c_cpu, 100.0)]);
-                draw_lines(grid_layout[2].0, vec![(&d_mem, c_mem, 100.0)]);
-                draw_lines(
-                    grid_layout[1].0,
-                    vec![(&d_nd, c_nd, max_n), (&d_nu, c_nu, max_n)],
-                );
-                draw_lines(
-                    grid_layout[3].0,
-                    vec![(&d_ir, c_ir, max_i), (&d_iw, c_iw, max_i)],
-                );
+                let visible_indices: Vec<usize> = (0..5).filter(|&i| vis[i]).collect();
+                for (panel_idx, &group) in visible_indices.iter().enumerate() {
+                    if panel_idx >= grid_layout.len() { break; }
+                    let rect = grid_layout[panel_idx].0;
+                    match group {
+                        0 => draw_lines(rect, vec![(&d_cpu, C_CPU, 100.0), (&d_mem, C_MEM, 100.0)]),
+                        1 => draw_lines(rect, vec![(&d_ir, C_IR, max_i), (&d_iw, C_IW, max_i)]),
+                        2 => draw_lines(rect, vec![(&d_nd, C_ND, max_n), (&d_nu, C_NU, max_n)]),
+                        3 => draw_lines(rect, vec![(&d_gpu, C_GPU, 100.0), (&d_gm, C_GPU_MEM, max_gm)]),
+                        4 => draw_lines(rect, vec![
+                            (&d_dec, C_DECODER, 100.0),
+                            (&d_temp, C_TEMP, 100.0),
+                            (&d_fan, C_FAN, 100.0),
+                            (&d_pow, C_POWER, max_gp),
+                        ]),
+                        _ => {}
+                    }
+                }
             } else {
-                draw_lines(
-                    grid_layout[0].0,
-                    vec![
-                        (&d_cpu, c_cpu, 100.0),
-                        (&d_mem, c_mem, 100.0),
-                        (&d_nd, c_nd, max_n),
-                        (&d_nu, c_nu, max_n),
-                        (&d_ir, c_ir, max_i),
-                        (&d_iw, c_iw, max_i),
-                    ],
-                );
+                // Single view — overlay all visible series
+                let rect = grid_layout[0].0;
+                let mut all_series: Vec<(&Vec<f32>, Color, f32)> = Vec::new();
+                if vis[0] {
+                    all_series.push((&d_cpu, C_CPU, 100.0));
+                    all_series.push((&d_mem, C_MEM, 100.0));
+                }
+                if vis[1] {
+                    all_series.push((&d_ir, C_IR, max_i));
+                    all_series.push((&d_iw, C_IW, max_i));
+                }
+                if vis[2] {
+                    all_series.push((&d_nd, C_ND, max_n));
+                    all_series.push((&d_nu, C_NU, max_n));
+                }
+                if vis[3] {
+                    all_series.push((&d_gpu, C_GPU, 100.0));
+                    all_series.push((&d_gm, C_GPU_MEM, max_gm));
+                }
+                if vis[4] {
+                    all_series.push((&d_dec, C_DECODER, 100.0));
+                    all_series.push((&d_temp, C_TEMP, 100.0));
+                    all_series.push((&d_fan, C_FAN, 100.0));
+                    all_series.push((&d_pow, C_POWER, max_gp));
+                }
+                draw_lines(rect, all_series);
             }
+
+            // ── Legend ───────────────────────────────────────────
             let lx = PADDING + left_axis_w;
-            let ly1 = bounds.height - BOTTOM_LEGEND_HEIGHT + 40.0;
-            let col_w = (bounds.width - (PADDING * 2.0)) / 3.0;
-            let mut draw_legend = |label: &str, color: Color, x: f32, y: f32| {
+            let ly_base = bounds.height - BOTTOM_LEGEND_HEIGHT + 20.0;
+            let vis_count: usize = vis.iter().filter(|&&v| v).count().max(1);
+            let col_w = (bounds.width - PADDING * 2.0) / vis_count as f32;
+
+            let mut draw_entry = |label: &str, color: Color, value: &str, x: f32, y: f32| {
                 frame.fill(
                     &Path::rectangle(Point::new(x, y), Size::new(12.0, 12.0)),
                     color,
@@ -392,49 +453,52 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                     size: 12.0.into(),
                     ..Text::default()
                 });
-            };
-            draw_legend("CPU", c_cpu, lx, ly1);
-            draw_legend("Mem", c_mem, lx, ly1 + 25.0);
-            draw_legend("Net Down", c_nd, lx + col_w, ly1);
-            draw_legend("Net Up", c_nu, lx + col_w, ly1 + 25.0);
-            draw_legend("IO Read", c_ir, lx + col_w * 2.0, ly1);
-            draw_legend("IO Write", c_iw, lx + col_w * 2.0, ly1 + 25.0);
-            let mut draw_val = |t: String, x: f32, y: f32| {
                 frame.fill_text(Text {
-                    content: t,
+                    content: value.to_string(),
                     position: Point::new(x + 80.0, y - 2.0),
                     color: Color::WHITE,
                     size: 12.0.into(),
                     ..Text::default()
                 });
             };
-            draw_val(format!("{:.1}%", self.cpu.back().unwrap_or(&0.0)), lx, ly1);
-            draw_val(
-                format!("{:.1}%", self.mem.back().unwrap_or(&0.0)),
-                lx,
-                ly1 + 25.0,
-            );
-            draw_val(
-                format_throughput(self.rates.first().copied().unwrap_or(0.0)),
-                lx + col_w,
-                ly1,
-            );
-            draw_val(
-                format_throughput(*self.rates.get(1).unwrap_or(&0.0)),
-                lx + col_w,
-                ly1 + 25.0,
-            );
-            draw_val(
-                format_throughput(*self.rates.get(2).unwrap_or(&0.0)),
-                lx + col_w * 2.0,
-                ly1,
-            );
-            draw_val(
-                format_throughput(*self.rates.get(3).unwrap_or(&0.0)),
-                lx + col_w * 2.0,
-                ly1 + 25.0,
-            );
 
+            let row_h = 20.0;
+            let mut col_idx = 0_usize;
+
+            if vis[0] {
+                let x = lx + col_idx as f32 * col_w;
+                draw_entry("CPU", C_CPU, &format!("{:.1}%", self.cpu.back().unwrap_or(&0.0)), x, ly_base);
+                draw_entry("Mem", C_MEM, &format!("{:.1}%", self.mem.back().unwrap_or(&0.0)), x, ly_base + row_h);
+                col_idx += 1;
+            }
+            if vis[1] {
+                let x = lx + col_idx as f32 * col_w;
+                draw_entry("IO Read",  C_IR, &format_throughput(*self.rates.get(2).unwrap_or(&0.0)), x, ly_base);
+                draw_entry("IO Write", C_IW, &format_throughput(*self.rates.get(3).unwrap_or(&0.0)), x, ly_base + row_h);
+                col_idx += 1;
+            }
+            if vis[2] {
+                let x = lx + col_idx as f32 * col_w;
+                draw_entry("Net Down", C_ND, &format_throughput(self.rates.first().copied().unwrap_or(0.0)), x, ly_base);
+                draw_entry("Net Up",   C_NU, &format_throughput(*self.rates.get(1).unwrap_or(&0.0)), x, ly_base + row_h);
+                col_idx += 1;
+            }
+            if vis[3] {
+                let x = lx + col_idx as f32 * col_w;
+                draw_entry("GPU",     C_GPU,     &format!("{:.0}%", self.current_gpu[0]), x, ly_base);
+                draw_entry("GPU Mem", C_GPU_MEM, &format_short_unit(self.current_gpu[1]), x, ly_base + row_h);
+                col_idx += 1;
+            }
+            if vis[4] {
+                let x = lx + col_idx as f32 * col_w;
+                draw_entry("Decoder", C_DECODER, &format!("{:.0}%", self.current_gpu[2]), x, ly_base);
+                draw_entry("Temp",    C_TEMP,    &format!("{:.0}°C", self.current_gpu[3]), x, ly_base + row_h);
+                draw_entry("Fan",     C_FAN,     &format!("{:.0}%", self.current_gpu[4]), x, ly_base + row_h * 2.0);
+                draw_entry("Power",   C_POWER,   &format!("{:.0}W", self.current_gpu[5]), x, ly_base + row_h * 3.0);
+                // col_idx += 1; // last group
+            }
+
+            // ── Status bar ──────────────────────────────────────
             if !self.animations_enabled {
                 frame.fill_text(Text {
                     content: "PAUSED".to_string(),
@@ -447,10 +511,11 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
 
             let total_visible_seconds = (self.visible_len as f64 * self.interval as f64) / 1000.0;
             let scroll_seconds = (self.scroll_offset as f64 * self.interval as f64) / 1000.0;
+            let status_y = ly_base + row_h * 4.5;
             let zoom_text = format!("Zoom: {}", format_duration_simple(total_visible_seconds));
             frame.fill_text(Text {
                 content: zoom_text,
-                position: Point::new(lx, ly1 + 50.0),
+                position: Point::new(lx, status_y),
                 color: Color::from_rgb8(150, 255, 150),
                 size: 12.0.into(),
                 ..Text::default()
@@ -459,21 +524,20 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                 let offset_text = format!("Offset: -{}", format_duration_simple(scroll_seconds));
                 frame.fill_text(Text {
                     content: offset_text,
-                    position: Point::new(lx + 120.0, ly1 + 50.0),
+                    position: Point::new(lx + 120.0, status_y),
                     color: Color::from_rgb8(255, 200, 100),
                     size: 12.0.into(),
                     ..Text::default()
                 });
             }
 
+            // ── Info overlay ────────────────────────────────────
             if self.show_info {
-                // Darken the entire view to reduce interference from underlying content.
                 frame.fill(
                     &Path::rectangle(Point::ORIGIN, frame.size()),
                     Color::from_rgba(0.0, 0.0, 0.0, 0.7),
                 );
 
-                // Measure text extents to size the help box and center it.
                 let title = "Keyboard Shortcuts & Info";
                 let title_size = 18.0;
                 let body_size = 14.0;
@@ -495,14 +559,12 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                 let max_w = (bounds.width - outer_pad * 2.0).max(60.0);
                 let max_h = (bounds.height - outer_pad * 2.0).max(60.0);
 
-                // Width: based on text plus padding, constrained to view.
                 let mut box_w = text_w + hpad * 2.0;
                 if box_w > max_w {
                     hpad = ((max_w - text_w).max(12.0)) / 2.0;
                     box_w = text_w + hpad * 2.0;
                 }
 
-                // Height: title + gap + lines * spacing + padding, constrained to view.
                 let lines_count = lines.len().max(1) as f32;
                 let mut box_h = vpad_top + title_size + title_gap + lines_count * line_spacing + vpad_bottom;
                 if box_h > max_h {
@@ -546,6 +608,8 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                 }
             }
         });
+
+        // ── Drag highlight overlay ──────────────────────────────
         let drag_geom = self.drag_cache.draw(renderer, bounds.size(), |frame| {
             if let Some((x1, x2)) = self.drag_highlight {
                 let left = x1.min(x2);
@@ -577,6 +641,8 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
     }
 }
 
+// ── Formatting helpers ──────────────────────────────────────────────────────
+
 pub fn format_throughput(b: f32) -> String {
     if b >= 1073741824.0 {
         format!("{:.1}GB/s", b / 1073741824.0)
@@ -601,7 +667,6 @@ pub fn format_short_unit(v: f32) -> String {
     }
 }
 
-/// Format a time axis label based on mode and visible span.
 fn format_time_label(
     secs_ago: f64,
     total_visible_secs: f64,
@@ -614,12 +679,6 @@ fn format_time_label(
     }
 }
 
-/// Relative mode: smart formatting based on visible time span.
-///   < 10s  →  -X.XXs
-///  10s–2m  →  -X.Xs
-///  2m–10m  →  -Xm XXs
-/// 10m–1h   →  -Xm
-///  ≥ 1h    →  -Xh XXm
 fn format_relative_time(secs_ago: f64, total_visible_secs: f64) -> String {
     if secs_ago.abs() < 0.005 {
         return "0s".into();
@@ -650,9 +709,6 @@ fn format_relative_time(secs_ago: f64, total_visible_secs: f64) -> String {
     }
 }
 
-/// Absolute mode: wall-clock time.
-///  ≤ 30min visible  →  mm:ss.xx  (xx = centiseconds)
-///  > 30min visible  →  hh:mm
 fn format_absolute_time(
     secs_ago: f64,
     total_visible_secs: f64,

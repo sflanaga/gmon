@@ -26,7 +26,12 @@ Keyboard Shortcuts:
   Shift+Drag    - Select region to zoom into
   Shift+Wheel   - Zoom at cursor (fine control)
   Left / J      - Scroll History Backward
-  Right / K     - Scroll History Forward")]
+  Right / K     - Scroll History Forward
+  1             - Toggle CPU / Memory
+  2             - Toggle Disk IO (Read/Write)
+  3             - Toggle Network (Down/Up)
+  4             - Toggle GPU (Usage% / Memory)
+  5             - Toggle GPU Detail (Decoder%, Temp, Fan%, Power)")]
 pub struct Cli {
     #[arg(short = 'I', long, default_value_t = 1000)]
     pub interval: u64,

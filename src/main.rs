@@ -1,5 +1,6 @@
 mod cli;
 mod daemon;
+mod gpu;
 mod gui;
 mod metrics;
 mod render;

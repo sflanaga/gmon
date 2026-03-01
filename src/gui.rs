@@ -42,18 +42,32 @@ struct GmonApp {
     flags: Cli,
     history_len: usize,
 
-    // History buffers
+    // History buffers — system
     cpu_hist: VecDeque<f32>,
     mem_hist: VecDeque<f32>,
     net_down_hist: VecDeque<f32>,
     net_up_hist: VecDeque<f32>,
     io_read_hist: VecDeque<f32>,
     io_write_hist: VecDeque<f32>,
-    current_rates: [f32; 4],
+    current_rates: [f32; 4], // net_rx, net_tx, io_read, io_write
+
+    // History buffers — GPU
+    gpu_usage_hist: VecDeque<f32>,
+    gpu_mem_hist: VecDeque<f32>,
+    gpu_decoder_hist: VecDeque<f32>,
+    gpu_temp_hist: VecDeque<f32>,
+    gpu_fan_hist: VecDeque<f32>,
+    gpu_power_hist: VecDeque<f32>,
+    current_gpu: [f32; 6], // usage, mem, decoder, temp, fan, power
 
     // Scaling state
     net_scale: f32,
     io_scale: f32,
+    gpu_mem_scale: f32,
+    gpu_power_scale: f32,
+
+    // Visibility toggle — groups: 0=CPU/Mem, 1=IO, 2=Net, 3=GPU, 4=GPU Detail
+    visible_groups: [bool; 5],
 
     // View state
     visible_len: usize,
@@ -73,6 +87,7 @@ struct GmonApp {
     window_width: f32,
     pre_shift_animations: Option<bool>,
     drag_zoom_occurred: bool,
+    zoom_anchor_idx: Option<f32>,
     graph_x_bounds: Cell<(f32, f32)>,
     tick_count: usize,
     shift_tick_snapshot: usize,
@@ -90,7 +105,6 @@ impl Application for GmonApp {
     type Flags = GuiFlags;
 
     fn new(flags: GuiFlags) -> (Self, Command<Message>) {
-        // Sync interval from daemon to ensure time calculations are correct
         let daemon_interval = flags.shm.get_interval();
         let daemon_capacity = flags.shm.get_capacity();
         let mut cli_flags = flags.cli.clone();
@@ -100,9 +114,6 @@ impl Application for GmonApp {
             cli_flags.interval = daemon_interval;
         }
 
-        // Always use daemon's capacity. 
-        // Even if user requested less, we might as well show what's available (RAM usage is low).
-        // If user requested more, main.rs already warned them they'll only get daemon_capacity.
         let history_len = daemon_capacity;
         
         let mut zeroes = VecDeque::new();
@@ -110,7 +121,6 @@ impl Application for GmonApp {
             zeroes.push_back(0.0);
         }
 
-        // Initialize history from SHM
         let (head, initial_samples) = flags.shm.read_recent(history_len);
         
         let mut monitor = GmonApp {
@@ -124,7 +134,7 @@ impl Application for GmonApp {
             is_fullscreen: false,
             animations_enabled: true,
             show_info: false,
-            info_text: String::new(), // Set below
+            info_text: String::new(),
             cursor_position: Point::ORIGIN,
             shift_held: false,
             drag_start_x: None,
@@ -132,15 +142,26 @@ impl Application for GmonApp {
             window_width: 1024.0,
             pre_shift_animations: None,
             drag_zoom_occurred: false,
+            zoom_anchor_idx: None,
             cpu_hist: zeroes.clone(),
             mem_hist: zeroes.clone(),
             net_down_hist: zeroes.clone(),
             net_up_hist: zeroes.clone(),
             io_read_hist: zeroes.clone(),
             io_write_hist: zeroes.clone(),
+            gpu_usage_hist: zeroes.clone(),
+            gpu_mem_hist: zeroes.clone(),
+            gpu_decoder_hist: zeroes.clone(),
+            gpu_temp_hist: zeroes.clone(),
+            gpu_fan_hist: zeroes.clone(),
+            gpu_power_hist: zeroes.clone(),
             current_rates: [0.0; 4],
+            current_gpu: [0.0; 6],
             net_scale: 1024.0,
             io_scale: 1024.0,
+            gpu_mem_scale: 1024.0,
+            gpu_power_scale: 100.0,
+            visible_groups: [true; 5],
             grid_cache: Cache::default(),
             line_cache: Cache::default(),
             drag_cache: Cache::default(),
@@ -150,18 +171,24 @@ impl Application for GmonApp {
             is_visible: true,
         };
 
-        // Populate initial buffers
         for s in initial_samples {
-            GmonApp::push_hist(&mut monitor.cpu_hist, s.0, history_len);
-            GmonApp::push_hist(&mut monitor.mem_hist, s.1, history_len);
-            GmonApp::push_hist(&mut monitor.net_down_hist, s.2, history_len);
-            GmonApp::push_hist(&mut monitor.net_up_hist, s.3, history_len);
-            GmonApp::push_hist(&mut monitor.io_read_hist, s.4, history_len);
-            GmonApp::push_hist(&mut monitor.io_write_hist, s.5, history_len);
-            monitor.current_rates = [s.2, s.3, s.4, s.5];
+            GmonApp::push_hist(&mut monitor.cpu_hist, s.cpu, history_len);
+            GmonApp::push_hist(&mut monitor.mem_hist, s.mem, history_len);
+            GmonApp::push_hist(&mut monitor.net_down_hist, s.net_rx, history_len);
+            GmonApp::push_hist(&mut monitor.net_up_hist, s.net_tx, history_len);
+            GmonApp::push_hist(&mut monitor.io_read_hist, s.io_read, history_len);
+            GmonApp::push_hist(&mut monitor.io_write_hist, s.io_write, history_len);
+            GmonApp::push_hist(&mut monitor.gpu_usage_hist, s.gpu_usage, history_len);
+            GmonApp::push_hist(&mut monitor.gpu_mem_hist, s.gpu_mem, history_len);
+            GmonApp::push_hist(&mut monitor.gpu_decoder_hist, s.gpu_decoder, history_len);
+            GmonApp::push_hist(&mut monitor.gpu_temp_hist, s.gpu_temp, history_len);
+            GmonApp::push_hist(&mut monitor.gpu_fan_hist, s.gpu_fan, history_len);
+            GmonApp::push_hist(&mut monitor.gpu_power_hist, s.gpu_power, history_len);
+            monitor.current_rates = [s.net_rx, s.net_tx, s.io_read, s.io_write];
+            monitor.current_gpu = [s.gpu_usage, s.gpu_mem, s.gpu_decoder, s.gpu_temp, s.gpu_fan, s.gpu_power];
         }
 
-        // Initialize scales based on history to avoid first-frame glitch
+        // Initialize scales
         let max_visible_net = monitor
             .get_visible_max(&monitor.net_down_hist)
             .max(monitor.get_visible_max(&monitor.net_up_hist));
@@ -172,7 +199,12 @@ impl Application for GmonApp {
             .max(monitor.get_visible_max(&monitor.io_write_hist));
         monitor.io_scale = GmonApp::update_scale(monitor.io_scale, max_visible_io);
 
-        // Calculate duration string for info overlay
+        let max_visible_gpu_mem = monitor.get_visible_max(&monitor.gpu_mem_hist);
+        monitor.gpu_mem_scale = GmonApp::update_scale(monitor.gpu_mem_scale, max_visible_gpu_mem);
+
+        let max_visible_gpu_power = monitor.get_visible_max(&monitor.gpu_power_hist);
+        monitor.gpu_power_scale = GmonApp::update_power_scale(monitor.gpu_power_scale, max_visible_gpu_power);
+
         let total_secs = (history_len as u64 * monitor.flags.interval) / 1000;
         let duration_str = if total_secs < 60 {
             format!("{}s", total_secs)
@@ -195,6 +227,11 @@ impl Application for GmonApp {
              Shift+Wheel   Zoom at cursor (fine control)\n\
              Left / J      Scroll History Backward\n\
              Right / K     Scroll History Forward\n\
+             1             Toggle CPU / Memory\n\
+             2             Toggle Disk IO (Read/Write)\n\
+             3             Toggle Network (Down/Up)\n\
+             4             Toggle GPU (Usage% / Memory)\n\
+             5             Toggle GPU Detail (Decoder%, Temp, Fan%, Power)\n\
              \n\
              Monitoring:\n\
              \n\
@@ -221,19 +258,38 @@ impl Application for GmonApp {
             Message::Tick => {
                 self.tick_count += 1;
                 
-                // Read new samples from SHM
                 let (new_head, samples) = self.shm_reader.read_since(self.last_shm_head);
                 self.last_shm_head = new_head;
 
+                let new_samples_len = samples.len();
+
                 for s in samples {
-                    Self::push_hist(&mut self.cpu_hist, s.0, self.history_len);
-                    Self::push_hist(&mut self.mem_hist, s.1, self.history_len);
-                    Self::push_hist(&mut self.net_down_hist, s.2, self.history_len);
-                    Self::push_hist(&mut self.net_up_hist, s.3, self.history_len);
-                    Self::push_hist(&mut self.io_read_hist, s.4, self.history_len);
-                    Self::push_hist(&mut self.io_write_hist, s.5, self.history_len);
+                    Self::push_hist(&mut self.cpu_hist, s.cpu, self.history_len);
+                    Self::push_hist(&mut self.mem_hist, s.mem, self.history_len);
+                    Self::push_hist(&mut self.net_down_hist, s.net_rx, self.history_len);
+                    Self::push_hist(&mut self.net_up_hist, s.net_tx, self.history_len);
+                    Self::push_hist(&mut self.io_read_hist, s.io_read, self.history_len);
+                    Self::push_hist(&mut self.io_write_hist, s.io_write, self.history_len);
+                    Self::push_hist(&mut self.gpu_usage_hist, s.gpu_usage, self.history_len);
+                    Self::push_hist(&mut self.gpu_mem_hist, s.gpu_mem, self.history_len);
+                    Self::push_hist(&mut self.gpu_decoder_hist, s.gpu_decoder, self.history_len);
+                    Self::push_hist(&mut self.gpu_temp_hist, s.gpu_temp, self.history_len);
+                    Self::push_hist(&mut self.gpu_fan_hist, s.gpu_fan, self.history_len);
+                    Self::push_hist(&mut self.gpu_power_hist, s.gpu_power, self.history_len);
                     
-                    self.current_rates = [s.2, s.3, s.4, s.5];
+                    self.current_rates = [s.net_rx, s.net_tx, s.io_read, s.io_write];
+                    self.current_gpu = [s.gpu_usage, s.gpu_mem, s.gpu_decoder, s.gpu_temp, s.gpu_fan, s.gpu_power];
+                }
+
+                if !self.animations_enabled && new_samples_len > 0 {
+                    let prev_offset = self.scroll_offset;
+                    let max_o = self.history_len.saturating_sub(self.visible_len);
+                    self.scroll_offset = (self.scroll_offset + new_samples_len).min(max_o);
+                    if self.scroll_offset != prev_offset {
+                        self.grid_cache.clear();
+                        self.line_cache.clear();
+                        self.drag_cache.clear();
+                    }
                 }
 
                 // --- Adaptive Scaling Logic ---
@@ -246,6 +302,12 @@ impl Application for GmonApp {
                     .get_visible_max(&self.io_read_hist)
                     .max(self.get_visible_max(&self.io_write_hist));
                 self.io_scale = Self::update_scale(self.io_scale, max_visible_io);
+
+                let max_visible_gpu_mem = self.get_visible_max(&self.gpu_mem_hist);
+                self.gpu_mem_scale = Self::update_scale(self.gpu_mem_scale, max_visible_gpu_mem);
+
+                let max_visible_gpu_power = self.get_visible_max(&self.gpu_power_hist);
+                self.gpu_power_scale = Self::update_power_scale(self.gpu_power_scale, max_visible_gpu_power);
                 // ------------------------------
 
                 if self.is_visible && self.animations_enabled {
@@ -314,19 +376,12 @@ impl Application for GmonApp {
                         );
                     }
                     keyboard::Key::Character("z") | keyboard::Key::Character("Z") => {
-                        // Calculate populated samples (how much valid history we have)
-                        // last_shm_head is the total count written. 
-                        // history_len is the capacity.
-                        // Valid samples = min(head, capacity)
                         let populated = self.last_shm_head.min(self.history_len).max(10);
                         
                         let (gl, gr) = self.graph_x_bounds.get();
                         let graph_px = (gr - gl).max(1.0) as usize;
                         let detail_view = (graph_px / 2).max(10);
                         
-                        // Toggle logic:
-                        // If we are showing roughly the populated amount (within 10 samples), switch to detail view.
-                        // Otherwise, switch to populated view.
                         if (self.visible_len as i64 - populated as i64).abs() < 10 {
                             self.visible_len = detail_view;
                         } else {
@@ -370,6 +425,27 @@ impl Application for GmonApp {
                             .saturating_sub((self.visible_len / 10).max(1));
                         needs_clear = true;
                     }
+                    // --- Stat group visibility toggles ---
+                    keyboard::Key::Character("1") => {
+                        self.visible_groups[0] = !self.visible_groups[0];
+                        needs_clear = true;
+                    }
+                    keyboard::Key::Character("2") => {
+                        self.visible_groups[1] = !self.visible_groups[1];
+                        needs_clear = true;
+                    }
+                    keyboard::Key::Character("3") => {
+                        self.visible_groups[2] = !self.visible_groups[2];
+                        needs_clear = true;
+                    }
+                    keyboard::Key::Character("4") => {
+                        self.visible_groups[3] = !self.visible_groups[3];
+                        needs_clear = true;
+                    }
+                    keyboard::Key::Character("5") => {
+                        self.visible_groups[4] = !self.visible_groups[4];
+                        needs_clear = true;
+                    }
                     _ => {}
                 }
                 if needs_clear && self.is_visible {
@@ -402,6 +478,7 @@ impl Application for GmonApp {
                             self.drag_cache.clear();
                         }
                     }
+                    self.zoom_anchor_idx = None;
                     self.drag_start_x = None;
                     self.drag_current_x = None;
                 }
@@ -418,17 +495,20 @@ impl Application for GmonApp {
                 if self.shift_held {
                     let delta_y = match delta {
                         mouse::ScrollDelta::Lines { y, .. } => y,
-                        mouse::ScrollDelta::Pixels { y, .. } => y / 40.0, // rough line-equivalent
+                        mouse::ScrollDelta::Pixels { y, .. } => y / 40.0,
                     };
                     if delta_y.abs() > 0.001 {
                         let (gl, gr) = self.graph_x_bounds.get();
                         let g_w = (gr - gl).max(1.0);
                         let frac = ((self.cursor_position.x - gl) / g_w).clamp(0.0, 1.0);
 
+                        let rfrac = 1.0 - frac;
                         let old_v = self.visible_len as f32;
-                        let old_o = self.scroll_offset as f32;
-                        let a_old = frac * (old_v - 1.0);
-                        let dist_old = old_o + (old_v - 1.0 - a_old);
+                        let anchor_tail = self.zoom_anchor_idx.unwrap_or_else(|| {
+                            let td = (self.scroll_offset as f32) + rfrac * (old_v - 1.0);
+                            self.zoom_anchor_idx = Some(td);
+                            td
+                        });
 
                         let mut new_v = if delta_y > 0.0 {
                             (old_v * 0.8).max(10.0)
@@ -437,15 +517,9 @@ impl Application for GmonApp {
                         };
                         new_v = new_v.clamp(10.0, self.history_len as f32);
 
-                        let a_new = frac * (new_v - 1.0);
-                        let mut new_o = dist_old - (new_v - 1.0 - a_new);
+                        let mut new_o = anchor_tail - rfrac * (new_v - 1.0);
                         let max_o = (self.history_len as f32 - new_v).max(0.0);
-                        if new_o < 0.0 {
-                            new_o = 0.0;
-                        }
-                        if new_o > max_o {
-                            new_o = max_o;
-                        }
+                        new_o = new_o.clamp(0.0, max_o);
 
                         let new_v_usize = new_v.round() as usize;
                         let new_o_usize = new_o.round() as usize;
@@ -458,7 +532,32 @@ impl Application for GmonApp {
                                 self.drag_cache.clear();
                             }
                         }
+                        let actual_anchor = self.scroll_offset as f32
+                            + rfrac * (self.visible_len as f32 - 1.0);
+                        let drift = (anchor_tail - actual_anchor).round() as isize;
+                        if drift != 0 {
+                            let max_o = self.history_len.saturating_sub(self.visible_len) as isize;
+                            let mut new_o = self.scroll_offset as isize + drift;
+                            new_o = new_o.clamp(0, max_o);
+                            let new_o_usize = new_o as usize;
+                            if new_o_usize != self.scroll_offset {
+                                self.scroll_offset = new_o_usize;
+                                if self.is_visible {
+                                    self.grid_cache.clear();
+                                    self.line_cache.clear();
+                                    self.drag_cache.clear();
+                                }
+                            }
+                        }
+                        self.zoom_anchor_idx = Some(
+                            self.scroll_offset as f32
+                                + rfrac * (self.visible_len as f32 - 1.0),
+                        );
+                    } else {
+                        self.zoom_anchor_idx = None;
                     }
+                } else {
+                    self.zoom_anchor_idx = None;
                 }
             }
             Message::EventOccurred(Event::Mouse(mouse::Event::ButtonPressed(
@@ -469,6 +568,30 @@ impl Application for GmonApp {
                     self.drag_start_x = Some(self.cursor_position.x);
                     self.drag_current_x = Some(self.cursor_position.x);
                     self.drag_cache.clear();
+                } else {
+                    let (gl, gr) = self.graph_x_bounds.get();
+                    let g_w = (gr - gl).max(1.0);
+                    let frac = ((self.cursor_position.x - gl) / g_w).clamp(0.0, 1.0);
+
+                    let vl = self.visible_len as f32;
+                    let tail_dist = self.scroll_offset as f32 + (1.0 - frac) * (vl - 1.0);
+
+                    let new_vl = (vl * 0.5).max(10.0).min(self.history_len as f32);
+                    let mut new_o = tail_dist - 0.5 * (new_vl - 1.0);
+                    let max_o = (self.history_len as f32 - new_vl).max(0.0);
+                    new_o = new_o.clamp(0.0, max_o);
+
+                    let new_vl_usize = new_vl.round() as usize;
+                    let new_o_usize = new_o.round() as usize;
+                    if new_vl_usize != self.visible_len || new_o_usize != self.scroll_offset {
+                        self.visible_len = new_vl_usize;
+                        self.scroll_offset = new_o_usize;
+                        self.grid_cache.clear();
+                        self.line_cache.clear();
+                        self.drag_cache.clear();
+                    }
+
+                    self.zoom_anchor_idx = None;
                 }
             }
             Message::EventOccurred(Event::Mouse(mouse::Event::ButtonReleased(
@@ -525,9 +648,19 @@ impl Application for GmonApp {
             net_up: &self.net_up_hist,
             io_read: &self.io_read_hist,
             io_write: &self.io_write_hist,
+            gpu_usage: &self.gpu_usage_hist,
+            gpu_mem: &self.gpu_mem_hist,
+            gpu_decoder: &self.gpu_decoder_hist,
+            gpu_temp: &self.gpu_temp_hist,
+            gpu_fan: &self.gpu_fan_hist,
+            gpu_power: &self.gpu_power_hist,
             rates: self.current_rates,
+            current_gpu: self.current_gpu,
             net_scale: self.net_scale,
             io_scale: self.io_scale,
+            gpu_mem_scale: self.gpu_mem_scale,
+            gpu_power_scale: self.gpu_power_scale,
+            visible_groups: self.visible_groups,
             interval: self.flags.interval,
             scroll_offset: self.scroll_offset,
             is_grid_view: self.is_grid_view,
@@ -583,6 +716,18 @@ impl GmonApp {
         }
         if target < current_scale * 0.7 {
             return target.max(1024.0);
+        }
+        current_scale
+    }
+
+    /// Power scale with a smaller minimum (10W) since wattage values are typically small.
+    fn update_power_scale(current_scale: f32, current_max: f32) -> f32 {
+        let target = current_max * 1.1;
+        if target > current_scale {
+            return target.max(10.0);
+        }
+        if target < current_scale * 0.7 {
+            return target.max(10.0);
         }
         current_scale
     }
