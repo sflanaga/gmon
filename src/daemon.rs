@@ -18,8 +18,15 @@ pub fn run(args: Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
+    // Set GPU enabled flag based on whether --no-gpu was used
+    writer.set_gpu_enabled(!args.no_gpu);
+
     let mut sampler = SystemSampler::new(args.interval, &args.net_source, &args.io_source);
-    let mut gpu_provider = gpu::detect_gpu();
+    let mut gpu_provider = if args.no_gpu {
+        None
+    } else {
+        gpu::detect_gpu()
+    };
 
     loop {
         let sys = sampler.sample();

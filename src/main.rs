@@ -76,6 +76,9 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(io) = &args.io_source {
                 cmd.arg("--io-source").arg(io);
             }
+            if args.no_gpu {
+                cmd.arg("--no-gpu");
+            }
             
             // Redirect stdio to allow full detachment
             cmd.stdin(std::process::Stdio::null());

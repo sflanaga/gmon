@@ -30,8 +30,8 @@ Keyboard Shortcuts:
   1             - Toggle CPU / Memory
   2             - Toggle Disk IO (Read/Write)
   3             - Toggle Network (Down/Up)
-  4             - Toggle GPU (Usage% / Memory)
-  5             - Toggle GPU Detail (Decoder%, Temp, Fan%, Power)")]
+  4             - Toggle GPU (Usage% / Memory) [requires GPU monitoring]
+  5             - Toggle GPU Detail (Decoder%, Temp, Fan%, Power) [requires GPU monitoring]")]
 pub struct Cli {
     #[arg(short = 'I', long, default_value_t = 1000)]
     pub interval: u64,
@@ -54,6 +54,9 @@ pub struct Cli {
     /// List available network and disk sources, then exit.
     #[arg(short, long)]
     pub list: bool,
+    /// Disable GPU monitoring in the daemon (reduces CPU overhead).
+    #[arg(long)]
+    pub no_gpu: bool,
     #[arg(short, long, action = clap::ArgAction::HelpShort)]
     pub help: Option<bool>,
 }

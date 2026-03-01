@@ -68,6 +68,7 @@ struct GmonApp {
 
     // Visibility toggle — groups: 0=CPU/Mem, 1=IO, 2=Net, 3=GPU, 4=GPU Detail
     visible_groups: [bool; 5],
+    gpu_enabled: bool,
 
     // View state
     visible_len: usize,
@@ -123,6 +124,8 @@ impl Application for GmonApp {
 
         let (head, initial_samples) = flags.shm.read_recent(history_len);
         
+        let gpu_enabled = flags.shm.get_gpu_enabled();
+
         let mut monitor = GmonApp {
             shm_reader: flags.shm,
             last_shm_head: head,
@@ -161,7 +164,8 @@ impl Application for GmonApp {
             io_scale: 1024.0,
             gpu_mem_scale: 1024.0,
             gpu_power_scale: 100.0,
-            visible_groups: [true; 5],
+            visible_groups: if gpu_enabled { [true; 5] } else { [true, true, true, false, false] },
+            gpu_enabled,
             grid_cache: Cache::default(),
             line_cache: Cache::default(),
             drag_cache: Cache::default(),
@@ -439,12 +443,16 @@ impl Application for GmonApp {
                         needs_clear = true;
                     }
                     keyboard::Key::Character("4") => {
-                        self.visible_groups[3] = !self.visible_groups[3];
-                        needs_clear = true;
+                        if self.gpu_enabled {
+                            self.visible_groups[3] = !self.visible_groups[3];
+                            needs_clear = true;
+                        }
                     }
                     keyboard::Key::Character("5") => {
-                        self.visible_groups[4] = !self.visible_groups[4];
-                        needs_clear = true;
+                        if self.gpu_enabled {
+                            self.visible_groups[4] = !self.visible_groups[4];
+                            needs_clear = true;
+                        }
                     }
                     _ => {}
                 }

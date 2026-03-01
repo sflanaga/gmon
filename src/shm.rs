@@ -33,6 +33,7 @@ pub struct SharedState {
     pub capacity: usize,
     pub write_generation: AtomicU64,
     pub head_index: AtomicUsize, // Monotonic counter of samples written
+    pub gpu_enabled: AtomicUsize, // 1 = GPU monitoring active, 0 = disabled
     
     // Data follows immediately after this struct in memory
     // Layout: NUM_CHANNELS arrays of [f32; capacity]
@@ -40,7 +41,7 @@ pub struct SharedState {
 
 impl SharedState {
     pub const MAGIC: u64 = 0x474D4F4E5F303031; // "GMON_001"
-    pub const VERSION: u32 = 3; // Bumped for 12-channel GPU layout
+    pub const VERSION: u32 = 4; // Bumped for gpu_enabled flag
 
     pub fn header_size() -> usize {
         std::mem::size_of::<Self>()
@@ -58,6 +59,7 @@ impl SharedState {
         self.capacity = capacity;
         self.write_generation.store(0, Ordering::SeqCst);
         self.head_index.store(0, Ordering::SeqCst);
+        self.gpu_enabled.store(0, Ordering::SeqCst);
     }
 
     unsafe fn get_buffer_mut<'a>(&mut self, channel: usize) -> &'a mut [f32] {
@@ -86,6 +88,12 @@ pub struct ShmWriter {
 }
 
 impl ShmWriter {
+    pub fn set_gpu_enabled(&mut self, enabled: bool) {
+        unsafe {
+            (*self.state).gpu_enabled.store(if enabled { 1 } else { 0 }, Ordering::SeqCst);
+        }
+    }
+
     pub fn new(interval_ms: u64, capacity: usize) -> Result<Self, Box<dyn std::error::Error>> {
         let os_id = SHM_NAME;
         let size = SharedState::total_size(capacity);
@@ -216,6 +224,10 @@ impl ShmReader {
     
     pub fn get_capacity(&self) -> usize {
         unsafe { (*self.state).capacity }
+    }
+
+    pub fn get_gpu_enabled(&self) -> bool {
+        unsafe { (*self.state).gpu_enabled.load(Ordering::SeqCst) != 0 }
     }
 
     fn read_sample_at(&self, state: &SharedState, idx: usize) -> ShmSample {
