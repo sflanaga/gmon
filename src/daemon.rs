@@ -25,7 +25,7 @@ pub fn run(args: Cli) -> Result<(), Box<dyn std::error::Error>> {
     let mut gpu_provider = if args.no_gpu {
         None
     } else {
-        gpu::detect_gpu()
+        gpu::detect_gpu(args.no_gpu_i2c)
     };
 
     loop {

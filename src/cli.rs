@@ -57,6 +57,9 @@ pub struct Cli {
     /// Disable GPU monitoring in the daemon (reduces CPU overhead).
     #[arg(long)]
     pub no_gpu: bool,
+    /// Disable polling GPU I2C metrics (temperature, fan, power) for lower CPU overhead.
+    #[arg(long)]
+    pub no_gpu_i2c: bool,
     #[arg(short, long, action = clap::ArgAction::HelpShort)]
     pub help: Option<bool>,
 }
