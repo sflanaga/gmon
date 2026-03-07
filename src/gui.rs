@@ -11,6 +11,7 @@ use std::time::Duration;
 use crate::cli::{Cli, TimeMode};
 use crate::render::GraphProgram;
 use crate::shm::ShmReader;
+use crate::metrics::{get_default_net_source, get_default_io_source};
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -218,6 +219,16 @@ impl Application for GmonApp {
             format!("{}h {}m", total_secs / 3600, (total_secs % 3600) / 60)
         };
 
+        // Get the actual devices being monitored
+        let net_source = monitor.flags.net_source.as_deref()
+            .unwrap_or_else(|| get_default_net_source());
+        
+        let default_io = get_default_io_source();
+        let io_source = monitor.flags.io_source.as_deref()
+            .unwrap_or_else(|| {
+                default_io.as_deref().unwrap_or("(none detected)")
+            });
+
         monitor.info_text = format!(
             "Q             Quit\n\
              S             Toggle Grid/Stack View\n\
@@ -246,8 +257,8 @@ impl Application for GmonApp {
             monitor.flags.interval,
             history_len,
             duration_str,
-            monitor.flags.net_source.as_deref().unwrap_or("all"),
-            monitor.flags.io_source.as_deref().unwrap_or("auto"),
+            net_source,
+            io_source,
         );
 
         (monitor, Command::none())

@@ -210,18 +210,36 @@ fn detect_home_disk() -> Option<String> {
     None
 }
 
-/// Print available network interfaces and disk devices to stdout.
+/// Get the default network source name (always "all" for multi-interface aggregation).
+pub fn get_default_net_source() -> &'static str {
+    "all"
+}
+
+/// Get the default IO (disk) device name by auto-detecting the home disk.
+pub fn get_default_io_source() -> Option<String> {
+    detect_home_disk()
+}
+
+/// Print available network interfaces and disk devices to stdout, with defaults highlighted.
 pub fn list_system_sources() {
+    let default_net = get_default_net_source();
+    let default_io = get_default_io_source();
+
     println!("--- Available Network Interfaces ---");
+    println!("  > {} (DEFAULT - monitors all interfaces)", default_net);
     if let Ok(content) = fs::read_to_string("/proc/net/dev") {
         for line in content.lines().skip(2) {
             if let Some((name, _)) = line.split_once(':') {
-                println!("  > {}", name.trim());
+                let name = name.trim();
+                if name != "lo" {
+                    println!("  > {}", name);
+                }
             }
         }
     }
     println!("\n--- Available Disks (IO) --- (use name with -i)");
     if let Ok(content) = fs::read_to_string("/proc/diskstats") {
+        let mut found_default = false;
         for line in content.lines() {
             let p: Vec<&str> = line.split_whitespace().collect();
             if p.len() >= 14 {
@@ -229,13 +247,26 @@ pub fn list_system_sources() {
                 let reads: u64 = p[5].parse().unwrap_or(0);
                 let writes: u64 = p[9].parse().unwrap_or(0);
                 if reads > 0 || writes > 0 {
+                    let is_default = default_io.as_ref().map(|d| d == name).unwrap_or(false);
+                    let marker = if is_default {
+                        found_default = true;
+                        " (DEFAULT)"
+                    } else {
+                        ""
+                    };
                     println!(
-                        "  > {:<16} reads: {:>10}  writes: {:>10}",
+                        "  > {:<16} reads: {:>10}  writes: {:>10}{}",
                         name,
                         reads * 512,
-                        writes * 512
+                        writes * 512,
+                        marker
                     );
                 }
+            }
+        }
+        if !found_default {
+            if let Some(default) = default_io {
+                println!("  (auto-detected default: {})", default);
             }
         }
     }
