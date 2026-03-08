@@ -79,9 +79,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             if args.no_gpu {
                 cmd.arg("--no-gpu");
             }
-            if args.no_gpu_i2c {
-                cmd.arg("--no-gpu-i2c");
-            }
+            cmd.arg("--gpu-i2c-interval").arg(args.gpu_i2c_interval.to_string());
             
             // Redirect stdio to allow full detachment
             cmd.stdin(std::process::Stdio::null());

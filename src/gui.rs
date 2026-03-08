@@ -69,7 +69,7 @@ struct GmonApp {
 
     // Visibility toggle — groups: 0=CPU/Mem, 1=IO, 2=Net, 3=GPU, 4=GPU Detail
     visible_groups: [bool; 5],
-    gpu_enabled: bool,
+    collected_mask: usize,
 
     // View state
     visible_len: usize,
@@ -93,6 +93,8 @@ struct GmonApp {
     graph_x_bounds: Cell<(f32, f32)>,
     tick_count: usize,
     shift_tick_snapshot: usize,
+    refresh_interval: u64, // GUI refresh rate in ms (>= daemon interval)
+    daemon_interval: u64,  // daemon's sampling interval in ms
 
     // Render caches
     grid_cache: Cache,
@@ -116,6 +118,9 @@ impl Application for GmonApp {
             cli_flags.interval = daemon_interval;
         }
 
+        // GUI refresh interval: clamp to daemon interval minimum
+        let refresh_interval = cli_flags.refresh.max(daemon_interval);
+
         let history_len = daemon_capacity;
         
         let mut zeroes = VecDeque::new();
@@ -125,7 +130,7 @@ impl Application for GmonApp {
 
         let (head, initial_samples) = flags.shm.read_recent(history_len);
         
-        let gpu_enabled = flags.shm.get_gpu_enabled();
+        let collected_mask = flags.shm.get_collected_mask();
 
         let mut monitor = GmonApp {
             shm_reader: flags.shm,
@@ -165,14 +170,22 @@ impl Application for GmonApp {
             io_scale: 1024.0,
             gpu_mem_scale: 1024.0,
             gpu_power_scale: 100.0,
-            visible_groups: if gpu_enabled { [true; 5] } else { [true, true, true, false, false] },
-            gpu_enabled,
+            visible_groups: [
+                collected_mask & crate::shm::COLLECTED_CPU_MEM != 0,
+                collected_mask & crate::shm::COLLECTED_IO != 0,
+                collected_mask & crate::shm::COLLECTED_NET != 0,
+                collected_mask & crate::shm::COLLECTED_GPU != 0,
+                collected_mask & crate::shm::COLLECTED_GPU_DETAIL != 0,
+            ],
+            collected_mask,
             grid_cache: Cache::default(),
             line_cache: Cache::default(),
             drag_cache: Cache::default(),
             graph_x_bounds: Cell::new((0.0, 1024.0)),
             tick_count: 0,
             shift_tick_snapshot: 0,
+            refresh_interval,
+            daemon_interval,
             is_visible: true,
         };
 
@@ -238,6 +251,7 @@ impl Application for GmonApp {
              H / F1        Toggle this Info Overlay\n\
              Z             Toggle fit-populated / 1:2 sample:pixel zoom\n\
              + / -         Zoom In/Out (visible history)\n\
+             < / >         Halve/Double Refresh Rate\n\
              Shift+Drag    Select region to zoom into\n\
              Shift+Wheel   Zoom at cursor (fine control)\n\
              Left / J      Scroll History Backward\n\
@@ -245,20 +259,30 @@ impl Application for GmonApp {
              1             Toggle CPU / Memory\n\
              2             Toggle Disk IO (Read/Write)\n\
              3             Toggle Network (Down/Up)\n\
-             4             Toggle GPU (Usage% / Memory)\n\
-             5             Toggle GPU Detail (Decoder%, Temp, Fan%, Power)\n\
+             4             Toggle GPU (Usage% / Memory) [if collected]\n\
+             5             Toggle GPU Detail (Decoder%, Temp, Fan%, Power) [if collected]\n\
              \n\
              Monitoring:\n\
              \n\
              Interval      {} ms\n\
+             Refresh       {} ms\n\
              History       {} samples (~{})\n\
              Net source    {}\n\
-             IO source     {}",
+             IO source     {}\n\
+             GPU           {}\n\
+             GPU I2C       {}",
             monitor.flags.interval,
+            monitor.refresh_interval,
             history_len,
             duration_str,
             net_source,
             io_source,
+            if collected_mask & crate::shm::COLLECTED_GPU != 0 { "active" } else { "off" },
+            if collected_mask & crate::shm::COLLECTED_GPU_DETAIL != 0 {
+                format!("{}ms", monitor.flags.gpu_i2c_interval)
+            } else {
+                "off".to_string()
+            },
         );
 
         (monitor, Command::none())
@@ -391,21 +415,22 @@ impl Application for GmonApp {
                         );
                     }
                     keyboard::Key::Character("z") | keyboard::Key::Character("Z") => {
-                        let populated = self.last_shm_head.min(self.history_len).max(10);
+                        let populated_raw = self.last_shm_head.min(self.history_len).max(10);
+                        let populated_chunks = populated_raw.max(10);
                         
                         let (gl, gr) = self.graph_x_bounds.get();
                         let graph_px = (gr - gl).max(1.0) as usize;
-                        let detail_view = (graph_px / 2).max(10);
+                        let detail_view = (graph_px / 2).max(10).min(self.history_len);
                         
-                        if (self.visible_len as i64 - populated as i64).abs() < 10 {
+                        if (self.visible_len as i64 - populated_chunks as i64).abs() < 10 {
                             self.visible_len = detail_view;
                         } else {
-                            self.visible_len = populated;
+                            self.visible_len = populated_chunks;
                         }
                         
                         self.scroll_offset = 0;
                         debug!("Z-key: visible_len={} populated={} detail_view={}", 
-                            self.visible_len, populated, detail_view);
+                            self.visible_len, populated_raw, detail_view);
                         needs_clear = true;
                     }
                     keyboard::Key::Character("=") => {
@@ -413,9 +438,9 @@ impl Application for GmonApp {
                         needs_clear = true;
                     }
                     keyboard::Key::Character("-") => {
-                        self.visible_len = (self.visible_len * 2).min(self.history_len);
-                        needs_clear = true;
-                    }
+    self.visible_len = (self.visible_len * 2).min(self.history_len);
+    needs_clear = true;
+}
                     keyboard::Key::Character("h")
                     | keyboard::Key::Character("H") => {
                         self.show_info = !self.show_info;
@@ -428,8 +453,7 @@ impl Application for GmonApp {
                     keyboard::Key::Named(keyboard::key::Named::ArrowLeft)
                     | keyboard::Key::Character("j")
                     | keyboard::Key::Character("J") => {
-                        self.scroll_offset = (self.scroll_offset + (self.visible_len / 10).max(1))
-                            .min(self.history_len - self.visible_len);
+                        self.scroll_offset = (self.scroll_offset + (self.visible_len / 10).max(1)).min(self.history_len.saturating_sub(self.visible_len));
                         needs_clear = true;
                     }
                     keyboard::Key::Named(keyboard::key::Named::ArrowRight)
@@ -440,27 +464,42 @@ impl Application for GmonApp {
                             .saturating_sub((self.visible_len / 10).max(1));
                         needs_clear = true;
                     }
-                    // --- Stat group visibility toggles ---
+                    
+keyboard::Key::Character("<") | keyboard::Key::Character(",") => {
+    self.refresh_interval = (self.refresh_interval / 2).max(self.daemon_interval);
+    needs_clear = true;
+}
+keyboard::Key::Character(">") | keyboard::Key::Character(".") => {
+    self.refresh_interval = (self.refresh_interval * 2).min(16000);
+    needs_clear = true;
+}
+// --- Stat group visibility toggles (guarded by collected_mask) ---
                     keyboard::Key::Character("1") => {
-                        self.visible_groups[0] = !self.visible_groups[0];
-                        needs_clear = true;
+                        if self.collected_mask & crate::shm::COLLECTED_CPU_MEM != 0 {
+                            self.visible_groups[0] = !self.visible_groups[0];
+                            needs_clear = true;
+                        }
                     }
                     keyboard::Key::Character("2") => {
-                        self.visible_groups[1] = !self.visible_groups[1];
-                        needs_clear = true;
+                        if self.collected_mask & crate::shm::COLLECTED_IO != 0 {
+                            self.visible_groups[1] = !self.visible_groups[1];
+                            needs_clear = true;
+                        }
                     }
                     keyboard::Key::Character("3") => {
-                        self.visible_groups[2] = !self.visible_groups[2];
-                        needs_clear = true;
+                        if self.collected_mask & crate::shm::COLLECTED_NET != 0 {
+                            self.visible_groups[2] = !self.visible_groups[2];
+                            needs_clear = true;
+                        }
                     }
                     keyboard::Key::Character("4") => {
-                        if self.gpu_enabled {
+                        if self.collected_mask & crate::shm::COLLECTED_GPU != 0 {
                             self.visible_groups[3] = !self.visible_groups[3];
                             needs_clear = true;
                         }
                     }
                     keyboard::Key::Character("5") => {
-                        if self.gpu_enabled {
+                        if self.collected_mask & crate::shm::COLLECTED_GPU_DETAIL != 0 {
                             self.visible_groups[4] = !self.visible_groups[4];
                             needs_clear = true;
                         }
@@ -633,16 +672,16 @@ impl Application for GmonApp {
                         debug!("  fractions: f_left={:.4} f_right={:.4} span={:.4}",
                             f_left, f_right, f_right - f_left);
                         if (f_right - f_left) > 0.01 {
-                            let base_scroll = self.scroll_offset
+                            let base_scroll_raw = self.scroll_offset
                                 + ((1.0 - f_right) * self.visible_len as f32) as usize;
-                            let new_scroll = base_scroll + drift;
+                            let new_scroll_raw = base_scroll_raw + drift; // drift is 1 tick (=1 raw) per tick
                             let new_visible =
                                 ((f_right - f_left) * self.visible_len as f32).ceil() as usize;
                             debug!("  computed: base_scroll={} +drift={} => new_scroll={} new_visible={}",
-                                base_scroll, drift, new_scroll, new_visible);
+                                base_scroll_raw, drift, new_scroll_raw, new_visible);
                             self.visible_len = new_visible.max(10);
                             self.scroll_offset =
-                                new_scroll.min(self.history_len.saturating_sub(self.visible_len));
+                                new_scroll_raw.min(self.history_len.saturating_sub(self.visible_len));
                             debug!("  AFTER: visible_len={} scroll_offset={}",
                                 self.visible_len, self.scroll_offset);
                         }
@@ -681,6 +720,7 @@ impl Application for GmonApp {
             gpu_power_scale: self.gpu_power_scale,
             visible_groups: self.visible_groups,
             interval: self.flags.interval,
+            refresh_interval: self.refresh_interval,
             scroll_offset: self.scroll_offset,
             is_grid_view: self.is_grid_view,
             visible_len: self.visible_len,
@@ -704,7 +744,7 @@ impl Application for GmonApp {
 
     fn subscription(&self) -> Subscription<Message> {
         Subscription::batch(vec![
-            time::every(Duration::from_millis(self.flags.interval)).map(|_| Message::Tick),
+            time::every(Duration::from_millis(self.refresh_interval)).map(|_| Message::Tick),
             event::listen().map(Message::EventOccurred),
         ])
     }

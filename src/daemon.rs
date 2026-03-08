@@ -18,15 +18,24 @@ pub fn run(args: Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
-    // Set GPU enabled flag based on whether --no-gpu was used
-    writer.set_gpu_enabled(!args.no_gpu);
-
     let mut sampler = SystemSampler::new(args.interval, &args.net_source, &args.io_source);
     let mut gpu_provider = if args.no_gpu {
         None
     } else {
-        gpu::detect_gpu(args.no_gpu_i2c)
+        gpu::detect_gpu(args.gpu_i2c_interval)
     };
+
+    // Build collected-metric bitmask based on what is actually running
+    let mut collected = crate::shm::COLLECTED_CPU_MEM
+        | crate::shm::COLLECTED_NET
+        | crate::shm::COLLECTED_IO;
+    if gpu_provider.is_some() {
+        collected |= crate::shm::COLLECTED_GPU;
+        if args.gpu_i2c_interval > 0 {
+            collected |= crate::shm::COLLECTED_GPU_DETAIL;
+        }
+    }
+    writer.set_collected_mask(collected);
 
     loop {
         let sys = sampler.sample();

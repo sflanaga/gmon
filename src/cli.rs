@@ -23,6 +23,7 @@ Keyboard Shortcuts:
   H / F1        - Toggle Info Overlay
   Z             - Toggle fit-populated / 1:2 zoom
   + / -         - Zoom In/Out (change visible history range)
+  < / >         - Halve/Double GUI Refresh Rate
   Shift+Drag    - Select region to zoom into
   Shift+Wheel   - Zoom at cursor (fine control)
   Left / J      - Scroll History Backward
@@ -30,11 +31,14 @@ Keyboard Shortcuts:
   1             - Toggle CPU / Memory
   2             - Toggle Disk IO (Read/Write)
   3             - Toggle Network (Down/Up)
-  4             - Toggle GPU (Usage% / Memory) [requires GPU monitoring]
-  5             - Toggle GPU Detail (Decoder%, Temp, Fan%, Power) [requires GPU monitoring]")]
+  4             - Toggle GPU (Usage% / Memory) [if collected]
+  5             - Toggle GPU Detail (Decoder%, Temp, Fan%, Power) [if collected]")]
 pub struct Cli {
     #[arg(short = 'I', long, default_value_t = 1000)]
     pub interval: u64,
+    /// GUI refresh interval in ms (default 250). Clamped to daemon interval minimum.
+    #[arg(short = 'R', long, default_value_t = 250)]
+    pub refresh: u64,
     /// History buffer size. Plain number = sample count. Append s/m/h (30s, 10m, 1h).
     #[arg(short = 'H', long, default_value = "1200")]
     pub history: String,
@@ -57,9 +61,9 @@ pub struct Cli {
     /// Disable GPU monitoring in the daemon (reduces CPU overhead).
     #[arg(long)]
     pub no_gpu: bool,
-    /// Disable polling GPU I2C metrics (temperature, fan, power) for lower CPU overhead.
-    #[arg(long)]
-    pub no_gpu_i2c: bool,
+    /// GPU I2C polling interval in ms for temperature/fan/power (default 1000, 0 = disabled).
+    #[arg(long, default_value_t = 1000)]
+    pub gpu_i2c_interval: u64,
     #[arg(short, long, action = clap::ArgAction::HelpShort)]
     pub help: Option<bool>,
 }

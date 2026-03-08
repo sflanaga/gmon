@@ -5,6 +5,13 @@ use shared_memory::{ShmemConf, ShmemError};
 pub const SHM_NAME: &str = "gmon_shm";
 pub const NUM_CHANNELS: usize = 12;
 
+// Collected-metric bitmask constants (one bit per visibility group)
+pub const COLLECTED_CPU_MEM: usize = 1 << 0;
+pub const COLLECTED_IO: usize = 1 << 1;
+pub const COLLECTED_NET: usize = 1 << 2;
+pub const COLLECTED_GPU: usize = 1 << 3;
+pub const COLLECTED_GPU_DETAIL: usize = 1 << 4;
+
 /// A single sample stored in shared memory.
 /// Channel layout: 0=CPU, 1=MEM, 2=NET_RX, 3=NET_TX, 4=IO_READ, 5=IO_WRITE,
 ///                 6=GPU_USAGE, 7=GPU_MEM, 8=GPU_DECODER, 9=GPU_TEMP, 10=GPU_FAN, 11=GPU_POWER
@@ -33,7 +40,7 @@ pub struct SharedState {
     pub capacity: usize,
     pub write_generation: AtomicU64,
     pub head_index: AtomicUsize, // Monotonic counter of samples written
-    pub gpu_enabled: AtomicUsize, // 1 = GPU monitoring active, 0 = disabled
+    pub collected_mask: AtomicUsize, // bitmask of COLLECTED_* flags
     
     // Data follows immediately after this struct in memory
     // Layout: NUM_CHANNELS arrays of [f32; capacity]
@@ -41,7 +48,7 @@ pub struct SharedState {
 
 impl SharedState {
     pub const MAGIC: u64 = 0x474D4F4E5F303031; // "GMON_001"
-    pub const VERSION: u32 = 4; // Bumped for gpu_enabled flag
+    pub const VERSION: u32 = 5; // Bumped for collected_mask
 
     pub fn header_size() -> usize {
         std::mem::size_of::<Self>()
@@ -59,7 +66,7 @@ impl SharedState {
         self.capacity = capacity;
         self.write_generation.store(0, Ordering::SeqCst);
         self.head_index.store(0, Ordering::SeqCst);
-        self.gpu_enabled.store(0, Ordering::SeqCst);
+        self.collected_mask.store(0, Ordering::SeqCst);
     }
 
     unsafe fn get_buffer_mut<'a>(&mut self, channel: usize) -> &'a mut [f32] {
@@ -88,9 +95,9 @@ pub struct ShmWriter {
 }
 
 impl ShmWriter {
-    pub fn set_gpu_enabled(&mut self, enabled: bool) {
+    pub fn set_collected_mask(&mut self, mask: usize) {
         unsafe {
-            (*self.state).gpu_enabled.store(if enabled { 1 } else { 0 }, Ordering::SeqCst);
+            (*self.state).collected_mask.store(mask, Ordering::SeqCst);
         }
     }
 
@@ -226,8 +233,8 @@ impl ShmReader {
         unsafe { (*self.state).capacity }
     }
 
-    pub fn get_gpu_enabled(&self) -> bool {
-        unsafe { (*self.state).gpu_enabled.load(Ordering::SeqCst) != 0 }
+    pub fn get_collected_mask(&self) -> usize {
+        unsafe { (*self.state).collected_mask.load(Ordering::SeqCst) }
     }
 
     fn read_sample_at(&self, state: &SharedState, idx: usize) -> ShmSample {

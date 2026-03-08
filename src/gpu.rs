@@ -34,10 +34,13 @@ pub trait GpuProvider: Send {
 
 /// Detect and initialise the best available GPU provider.
 ///
+/// `i2c_interval_ms` controls how often slow I2C metrics (temp, fan, power)
+/// are polled.  0 = disabled.
+///
 /// Returns `None` if no supported GPU is found.
-pub fn detect_gpu(no_i2c: bool) -> Option<Box<dyn GpuProvider>> {
+pub fn detect_gpu(i2c_interval_ms: u64) -> Option<Box<dyn GpuProvider>> {
     // Try NVIDIA first
-    match NvidiaGpu::new(no_i2c) {
+    match NvidiaGpu::new(i2c_interval_ms) {
         Some(gpu) => {
             info!("GPU detected: {}", gpu.name());
             Some(Box::new(gpu))
@@ -61,13 +64,12 @@ struct NvidiaGpu {
     last_temperature: f32,
     last_fan_speed: f32,
     last_power_watts: f32,
-    sample_count: u32,
-    last_sample_time: Option<std::time::Instant>,
-    no_i2c: bool,
+    last_i2c_time: Option<std::time::Instant>,
+    i2c_interval: std::time::Duration, // Duration::ZERO means disabled
 }
 
 impl NvidiaGpu {
-    fn new(no_i2c: bool) -> Option<Self> {
+    fn new(i2c_interval_ms: u64) -> Option<Self> {
         let nvml = match Nvml::init() {
             Ok(n) => n,
             Err(e) => {
@@ -88,9 +90,8 @@ impl NvidiaGpu {
             last_temperature: 0.0,
             last_fan_speed: 0.0,
             last_power_watts: 0.0,
-            sample_count: 0,
-            last_sample_time: None,
-            no_i2c,
+            last_i2c_time: None,
+            i2c_interval: std::time::Duration::from_millis(i2c_interval_ms),
         })
     }
 }
@@ -106,34 +107,18 @@ impl GpuProvider for NvidiaGpu {
         let memory_info = device.memory_info().ok();
         let decoder = device.decoder_utilization().ok();
 
-        let now = std::time::Instant::now();
-        let mut update_slow = false;
-
-        if let Some(last) = self.last_sample_time {
-            let elapsed = now.duration_since(last);
-            if elapsed.as_secs() >= 1 {
-                // Polling at 1s or slower -> update every time
-                update_slow = true;
-                self.sample_count = 0;
-            } else {
-                // Polling fast -> update every 4th sample
-                self.sample_count += 1;
-                if self.sample_count >= 4 {
-                    update_slow = true;
-                    self.sample_count = 0;
-                }
-            }
+        // I2C metrics (temp, fan, power) — throttled by i2c_interval.
+        // Duration::ZERO means disabled entirely.
+        let update_i2c = if self.i2c_interval.is_zero() {
+            false
+        } else if let Some(last) = self.last_i2c_time {
+            last.elapsed() >= self.i2c_interval
         } else {
-            update_slow = true;
-            self.sample_count = 0;
-        }
-        self.last_sample_time = Some(now);
+            true // first sample — always read
+        };
 
-        if self.no_i2c {
-            update_slow = false;
-        }
-
-        if update_slow {
+        if update_i2c {
+            self.last_i2c_time = Some(std::time::Instant::now());
             let temp = device.temperature(TemperatureSensor::Gpu).ok();
             let fan = device.fan_speed(0).ok();
             let power = device.power_usage().ok(); // milliwatts

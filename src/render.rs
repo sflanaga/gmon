@@ -77,6 +77,7 @@ pub struct GraphProgram<'a> {
     pub visible_groups: [bool; 5],
     // Misc
     pub interval: u64,
+    pub refresh_interval: u64,
     pub scroll_offset: usize,
     pub is_grid_view: bool,
     pub visible_len: usize,
@@ -526,6 +527,17 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                     content: offset_text,
                     position: Point::new(lx + 120.0, status_y),
                     color: Color::from_rgb8(255, 200, 100),
+                    size: 12.0.into(),
+                    ..Text::default()
+                });
+            }
+
+            if self.refresh_interval > self.interval {
+                let rate_text = format!("Draw: {}ms", self.refresh_interval);
+                frame.fill_text(Text {
+                    content: rate_text,
+                    position: Point::new(lx + 280.0, status_y),
+                    color: Color::from_rgb8(180, 180, 255),
                     size: 12.0.into(),
                     ..Text::default()
                 });
