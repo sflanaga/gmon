@@ -7,7 +7,7 @@ mod render;
 mod shm;
 
 use clap::Parser;
-use log::info;
+use log::{info, warn};
 use std::process::Command;
 use std::thread;
 use std::time::Duration;
@@ -21,21 +21,67 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    if args.daemon {
-        daemon::run(args)?;
-        return Ok(());
+    // Handle reset-daemon flag for both daemon-only and GUI modes.
+    if args.reset_daemon {
+        match shm::ShmReader::attach() {
+            Ok(reader) if reader.is_alive() => {
+                let pid = reader.get_pid();
+                info!(
+                    "Reset requested: stopping existing daemon pid={} (interval={}ms, capacity={} samples)",
+                    pid,
+                    reader.get_interval(),
+                    reader.get_capacity()
+                );
+                match Command::new("kill").arg(pid.to_string()).status() {
+                    Ok(status) if status.success() => {
+                        info!("Reset requested: sent TERM to pid={} successfully", pid);
+                    }
+                    Ok(status) => {
+                        warn!(
+                            "Reset requested: kill pid={} returned non-zero status {:?}; startup will continue and stale SHM cleanup may still recover",
+                            pid,
+                            status.code()
+                        );
+                    }
+                    Err(err) => {
+                        warn!(
+                            "Reset requested: failed to execute kill for pid={} ({:?}); startup will continue",
+                            pid,
+                            err
+                        );
+                    }
+                }
+                // Give it a moment to die to avoid race with startup below.
+                thread::sleep(Duration::from_millis(200));
+                // Startup logic below will recreate stale SHM if needed.
+            }
+            Ok(reader) => {
+                info!(
+                    "Reset requested: SHM exists but pid={} is not alive; continuing with startup",
+                    reader.get_pid()
+                );
+            }
+            Err(_) => {
+                info!("Reset requested: no existing daemon found; continuing with startup");
+            }
+        }
     }
 
-    // Handle reset-daemon flag
-    if args.reset_daemon
-        && let Ok(reader) = shm::ShmReader::attach()
-        && let Some(pid) = reader.is_alive().then(|| reader.get_pid())
-    {
-        info!("Resetting daemon: killing PID {}...", pid);
-        let _ = Command::new("kill").arg(pid.to_string()).status();
-        // Give it a moment to die to avoid race with is_alive() check below
-        thread::sleep(Duration::from_millis(200));
-        // We rely on the spawn logic below to detect the dead PID and cleanup the stale SHM file
+    if args.daemon {
+        let net_src = args.net_source.as_deref().unwrap_or("all");
+        let io_src = args.io_source.as_deref().unwrap_or("auto");
+        info!(
+            "Daemon launch parameters: interval={}ms, history='{}' ({} samples), net_source={}, io_source={}, no_gpu={}, gpu_i2c_interval={}ms",
+            args.interval,
+            args.history,
+            args.history_samples(),
+            net_src,
+            io_src,
+            args.no_gpu,
+            args.gpu_i2c_interval
+        );
+        daemon::run(args)?;
+        return Ok(());
     }
 
     // GUI Mode: Try to attach to SHM

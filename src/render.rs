@@ -222,7 +222,13 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
 
         // ── Grid / axes geometry (cached) ───────────────────────
         let grid_geom = self.grid_cache.draw(renderer, bounds.size(), |frame| {
-            let r0 = &grid_layout[0].0;
+            let fallback_rect = Rectangle {
+                x: PADDING + left_axis_w,
+                y: PADDING,
+                width: (bounds.width - PADDING * 2.0 - left_axis_w).max(20.0),
+                height: bounds.height - PADDING * 2.0 - BOTTOM_LEGEND_HEIGHT,
+            };
+            let r0 = grid_layout.first().map(|(rect, _, _)| rect).unwrap_or(&fallback_rect);
             self.graph_x_bounds.set((r0.x, r0.x + r0.width));
             frame.fill(
                 &Path::rectangle(Point::ORIGIN, frame.size()),
