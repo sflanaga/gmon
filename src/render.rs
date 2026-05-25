@@ -14,6 +14,9 @@ use crate::gui::Message;
 pub const PADDING: f32 = 20.0;
 pub const BOTTOM_LEGEND_HEIGHT: f32 = 140.0;
 pub const AXIS_PAD: f32 = 8.0;
+pub const INFO_UI_DIM_FACTOR: f32 = 0.65;
+pub const INFO_VEIL_ALPHA: f32 = 0.55;
+pub const INFO_PANEL_ALPHA: f32 = 0.88;
 
 // ── Colour palette ──────────────────────────────────────────────────────────
 // System
@@ -48,6 +51,19 @@ pub fn axis_label_max_width(max_val: f32, font_size: f32) -> f32 {
             estimate_text_width(&txt, font_size)
         })
         .fold(0.0_f32, |a, b| a.max(b))
+}
+
+fn fade_overlay_ui(color: Color, show_info: bool) -> Color {
+    if show_info {
+        Color {
+            r: color.r * INFO_UI_DIM_FACTOR,
+            g: color.g * INFO_UI_DIM_FACTOR,
+            b: color.b * INFO_UI_DIM_FACTOR,
+            ..color
+        }
+    } else {
+        color
+    }
 }
 
 pub struct GraphProgram<'a> {
@@ -107,6 +123,7 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
         let max_i = self.io_scale;
         let max_gm = self.gpu_mem_scale;
         let max_gp = self.gpu_power_scale;
+        let ui_color = |color| fade_overlay_ui(color, self.show_info);
 
         let font_size: f32 = 10.0;
         let pct_w = axis_label_max_width(100.0, font_size);
@@ -242,13 +259,13 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
             for (rect, title, axes) in &grid_layout {
                 frame.stroke(
                     &Path::rectangle(Point::new(rect.x, rect.y), rect.size()),
-                    Stroke::default().with_color(Color::from_rgb8(30, 30, 35)),
+                    Stroke::default().with_color(ui_color(Color::from_rgb8(30, 30, 35))),
                 );
                 if !title.is_empty() {
                     frame.fill_text(Text {
                         content: title.to_string(),
                         position: Point::new(rect.x + 10.0, rect.y + 10.0),
-                        color: Color::WHITE,
+                        color: ui_color(Color::WHITE),
                         size: 13.0.into(),
                         ..Text::default()
                     });
@@ -258,7 +275,7 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                     let y = rect.y + (rect.height * (1.0 - i as f32 / 4.0));
                     frame.stroke(
                         &Path::line(Point::new(rect.x, y), Point::new(rect.x + rect.width, y)),
-                        Stroke::default().with_color(Color::from_rgb8(25, 25, 30)),
+                        Stroke::default().with_color(ui_color(Color::from_rgb8(25, 25, 30))),
                     );
                     for (is_left, max_val, col, offset) in axes {
                         let txt = if *max_val == 100.0 {
@@ -275,7 +292,7 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                         frame.fill_text(Text {
                             content: txt,
                             position: Point::new(x_pos, y - 7.0),
-                            color: *col,
+                            color: ui_color(*col),
                             size: 10.0.into(),
                             ..Text::default()
                         });
@@ -296,13 +313,13 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                             Point::new(x, rect.y + rect.height),
                             Point::new(x, rect.y + rect.height + 5.0),
                         ),
-                        Stroke::default().with_color(Color::from_rgb8(100, 100, 100)),
+                        Stroke::default().with_color(ui_color(Color::from_rgb8(100, 100, 100))),
                     );
 
                     frame.fill_text(Text {
                         content: label,
                         position: Point::new(x - 10.0, rect.y + rect.height + 8.0),
-                        color: Color::from_rgb8(150, 150, 150),
+                        color: ui_color(Color::from_rgb8(150, 150, 150)),
                         size: 10.0.into(),
                         ..Text::default()
                     });
@@ -451,19 +468,19 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
             let mut draw_entry = |label: &str, color: Color, value: &str, x: f32, y: f32| {
                 frame.fill(
                     &Path::rectangle(Point::new(x, y), Size::new(12.0, 12.0)),
-                    color,
+                    ui_color(color),
                 );
                 frame.fill_text(Text {
                     content: label.to_string(),
                     position: Point::new(x + 18.0, y - 2.0),
-                    color: Color::WHITE,
+                    color: ui_color(Color::WHITE),
                     size: 12.0.into(),
                     ..Text::default()
                 });
                 frame.fill_text(Text {
                     content: value.to_string(),
                     position: Point::new(x + 80.0, y - 2.0),
-                    color: Color::WHITE,
+                    color: ui_color(Color::WHITE),
                     size: 12.0.into(),
                     ..Text::default()
                 });
@@ -510,7 +527,7 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                 frame.fill_text(Text {
                     content: "PAUSED".to_string(),
                     position: Point::new(bounds.width - 100.0, PADDING + 10.0),
-                    color: Color::from_rgb(1.0, 0.5, 0.0),
+                    color: ui_color(Color::from_rgb(1.0, 0.5, 0.0)),
                     size: 18.0.into(),
                     ..Text::default()
                 });
@@ -523,7 +540,7 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
             frame.fill_text(Text {
                 content: zoom_text,
                 position: Point::new(lx, status_y),
-                color: Color::from_rgb8(150, 255, 150),
+                color: ui_color(Color::from_rgb8(150, 255, 150)),
                 size: 12.0.into(),
                 ..Text::default()
             });
@@ -532,7 +549,7 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                 frame.fill_text(Text {
                     content: offset_text,
                     position: Point::new(lx + 120.0, status_y),
-                    color: Color::from_rgb8(255, 200, 100),
+                    color: ui_color(Color::from_rgb8(255, 200, 100)),
                     size: 12.0.into(),
                     ..Text::default()
                 });
@@ -543,7 +560,7 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                 frame.fill_text(Text {
                     content: rate_text,
                     position: Point::new(lx + 280.0, status_y),
-                    color: Color::from_rgb8(180, 180, 255),
+                    color: ui_color(Color::from_rgb8(180, 180, 255)),
                     size: 12.0.into(),
                     ..Text::default()
                 });
@@ -553,7 +570,7 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
             if self.show_info {
                 frame.fill(
                     &Path::rectangle(Point::ORIGIN, frame.size()),
-                    Color::from_rgba(0.0, 0.0, 0.0, 0.7),
+                    Color::from_rgba(0.0, 0.0, 0.0, INFO_VEIL_ALPHA),
                 );
 
                 let title = "Keyboard Shortcuts & Info";
@@ -596,7 +613,7 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
 
                 frame.fill(
                     &Path::rectangle(Point::new(box_x, box_y), Size::new(box_w, box_h)),
-                    Color::from_rgba(15.0 / 255.0, 15.0 / 255.0, 25.0 / 255.0, 0.92),
+                    Color::from_rgba(15.0 / 255.0, 15.0 / 255.0, 25.0 / 255.0, INFO_PANEL_ALPHA),
                 );
                 frame.stroke(
                     &Path::rectangle(Point::new(box_x, box_y), Size::new(box_w, box_h)),
