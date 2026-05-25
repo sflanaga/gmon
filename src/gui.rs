@@ -113,13 +113,13 @@ impl Application for GmonApp {
         let daemon_capacity = flags.shm.get_capacity();
         let mut cli_flags = flags.cli.clone();
         
-        if cli_flags.interval != daemon_interval {
-            debug!("Syncing interval with daemon: {}ms -> {}ms", cli_flags.interval, daemon_interval);
-            cli_flags.interval = daemon_interval;
+        if cli_flags.interval_ms() != daemon_interval {
+            debug!("Syncing interval with daemon: {}ms -> {}ms", cli_flags.interval_ms(), daemon_interval);
+            cli_flags.interval = format!("{}ms", daemon_interval);
         }
 
         // GUI refresh interval: clamp to daemon interval minimum
-        let refresh_interval = cli_flags.refresh.max(daemon_interval);
+        let refresh_interval = cli_flags.refresh_ms().max(daemon_interval);
 
         let history_len = daemon_capacity;
         
@@ -223,7 +223,7 @@ impl Application for GmonApp {
         let max_visible_gpu_power = monitor.get_visible_max(&monitor.gpu_power_hist);
         monitor.gpu_power_scale = GmonApp::update_power_scale(monitor.gpu_power_scale, max_visible_gpu_power);
 
-        let total_secs = (history_len as u64 * monitor.flags.interval) / 1000;
+        let total_secs = (history_len as u64 * monitor.flags.interval_ms()) / 1000;
         let duration_str = if total_secs < 60 {
             format!("{}s", total_secs)
         } else if total_secs < 3600 {
@@ -270,20 +270,16 @@ impl Application for GmonApp {
              Net source    {}\n\
              IO source     {}\n\
              GPU           {}\n\
-             GPU I2C       {}\n\
+             GPU interval  {}\n\
              SHM path      {}",
-            monitor.flags.interval,
+            monitor.flags.interval_ms(),
             monitor.refresh_interval,
             history_len,
             duration_str,
             net_source,
             io_source,
             if collected_mask & crate::shm::COLLECTED_GPU != 0 { "active" } else { "off" },
-            if collected_mask & crate::shm::COLLECTED_GPU_DETAIL != 0 {
-                format!("{}ms", monitor.flags.gpu_i2c_interval)
-            } else {
-                "off".to_string()
-            },
+            &monitor.flags.gpu_interval,
             monitor.shm_reader.get_os_path(),
         );
 
@@ -721,7 +717,7 @@ keyboard::Key::Character(">") | keyboard::Key::Character(".") => {
             gpu_mem_scale: self.gpu_mem_scale,
             gpu_power_scale: self.gpu_power_scale,
             visible_groups: self.visible_groups,
-            interval: self.flags.interval,
+            interval: self.flags.interval_ms(),
             refresh_interval: self.refresh_interval,
             scroll_offset: self.scroll_offset,
             is_grid_view: self.is_grid_view,

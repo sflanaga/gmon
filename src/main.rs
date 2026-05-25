@@ -88,14 +88,14 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         let net_src = args.net_source.as_deref().unwrap_or("all");
         let io_src = args.io_source.as_deref().unwrap_or("auto");
         info!(
-            "Daemon launch parameters: interval={}ms, history='{}' ({} samples), net_source={}, io_source={}, no_gpu={}, gpu_i2c_interval={}ms",
-            args.interval,
+            "Daemon launch parameters: interval={}ms, gpu_interval={}, history='{}' ({} samples), net_source={}, io_source={}, no_gpu={}",
+            args.interval_ms(),
+            args.gpu_interval,
             args.history,
             args.history_samples(),
             net_src,
             io_src,
             args.no_gpu,
-            args.gpu_i2c_interval
         );
         daemon::run(args)?;
         return Ok(());
@@ -109,8 +109,8 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             let daemon_capacity = reader.get_capacity();
             let requested_samples = args.history_samples();
 
-            if args.interval != daemon_interval {
-                eprintln!("Warning: Daemon is running with interval {}ms, but you requested {}ms.", daemon_interval, args.interval);
+            if args.interval_ms() != daemon_interval {
+                eprintln!("Warning: Daemon is running with interval {}ms, but you requested {}ms.", daemon_interval, args.interval_ms());
                 eprintln!("The GUI will sync to the daemon's interval.");
                 eprintln!("To restart the daemon with new settings, use --reset-daemon (-r).");
             } else if requested_samples > daemon_capacity {
@@ -131,8 +131,8 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             cmd.arg("--daemon");
             
             // Pass through relevant args
-            cmd.arg("--interval").arg(args.interval.to_string());
-            cmd.arg("--history").arg(&args.history); // Pass history arg
+            cmd.arg("--interval").arg(&args.interval);
+            cmd.arg("--history").arg(&args.history);
             if let Some(net) = &args.net_source {
                 cmd.arg("--net-source").arg(net);
             }
@@ -142,7 +142,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             if args.no_gpu {
                 cmd.arg("--no-gpu");
             }
-            cmd.arg("--gpu-i2c-interval").arg(args.gpu_i2c_interval.to_string());
+            cmd.arg("--gpu-interval").arg(&args.gpu_interval);
             
             // Redirect stdio to allow full detachment
             cmd.env("GMON_DAEMON_CHILD", "1");

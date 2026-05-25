@@ -34,11 +34,12 @@ Keyboard Shortcuts:
   4             - Toggle GPU (Usage% / Memory) [if collected]
   5             - Toggle GPU Detail (Decoder%, Temp, Fan%, Power) [if collected]")]
 pub struct Cli {
-    #[arg(short = 'I', long, default_value_t = 1000)]
-    pub interval: u64,
-    /// GUI refresh interval in ms (default 250). Clamped to daemon interval minimum.
-    #[arg(short = 'R', long, default_value_t = 250)]
-    pub refresh: u64,
+    /// Sampling interval (e.g. 500ms, 1s, 2s). Default: 1s.
+    #[arg(short = 'I', long, default_value = "1s")]
+    pub interval: String,
+    /// GUI refresh interval (e.g. 250ms, 1s). Clamped to daemon interval minimum. Default: 250ms.
+    #[arg(short = 'R', long, default_value = "250ms")]
+    pub refresh: String,
     /// History buffer size. Plain number = sample count. Append s/m/h (30s, 10m, 1h).
     #[arg(short = 'H', long, default_value = "1200")]
     pub history: String,
@@ -61,41 +62,114 @@ pub struct Cli {
     /// Disable GPU monitoring in the daemon (reduces CPU overhead).
     #[arg(long)]
     pub no_gpu: bool,
-    /// GPU I2C polling interval in ms for temperature/fan/power (default 1000, 0 = disabled).
-    #[arg(long, default_value_t = 1000)]
-    pub gpu_i2c_interval: u64,
+    /// GPU sampling interval (e.g. 1s, 500ms). 0 = disable GPU monitoring entirely. Default: 1s.
+    #[arg(long, default_value = "1s")]
+    pub gpu_interval: String,
     #[arg(short, long, action = clap::ArgAction::HelpShort)]
     pub help: Option<bool>,
 }
 
+/// Parse a human time string into milliseconds.
+/// Supports: plain integer (treated as ms), "500ms", "1s", "2m", "1h".
+/// Returns `default` on empty input or parse failure.
+pub fn parse_duration_ms(s: &str, default: u64) -> u64 {
+    let s = s.trim();
+    if s.is_empty() {
+        return default;
+    }
+    // Two-char suffix: ms
+    if let Some(num) = s.strip_suffix("ms") {
+        return num.trim().parse::<f64>()
+            .map(|v| v as u64)
+            .unwrap_or_else(|_| {
+                eprintln!("Warning: invalid duration '{}', using default {}ms", s, default);
+                default
+            });
+    }
+    // Single-char suffix: s / m / h
+    if s.ends_with(|c: char| c.is_ascii_alphabetic()) {
+        let (num_part, suffix) = s.split_at(s.len() - 1);
+        let value: f64 = match num_part.trim().parse() {
+            Ok(v) => v,
+            Err(_) => {
+                eprintln!("Warning: invalid duration '{}', using default {}ms", s, default);
+                return default;
+            }
+        };
+        return match suffix.to_lowercase().as_str() {
+            "s" => (value * 1_000.0) as u64,
+            "m" => (value * 60_000.0) as u64,
+            "h" => (value * 3_600_000.0) as u64,
+            other => {
+                eprintln!("Warning: unknown duration suffix '{}', using default {}ms", other, default);
+                default
+            }
+        };
+    }
+    // Plain number → milliseconds
+    s.parse::<f64>()
+        .map(|v| v as u64)
+        .unwrap_or_else(|_| {
+            eprintln!("Warning: invalid duration '{}', using default {}ms", s, default);
+            default
+        })
+}
+
 impl Cli {
+    /// Sampling interval in milliseconds (minimum 1).
+    pub fn interval_ms(&self) -> u64 {
+        parse_duration_ms(&self.interval, 1000).max(1)
+    }
+
+    /// GUI refresh interval in milliseconds (minimum 1).
+    pub fn refresh_ms(&self) -> u64 {
+        parse_duration_ms(&self.refresh, 250).max(1)
+    }
+
+    /// GPU sampling interval in milliseconds. 0 means disabled.
+    pub fn gpu_interval_ms(&self) -> u64 {
+        parse_duration_ms(&self.gpu_interval, 1000)
+    }
+
     /// Resolve the history string into a sample count.
-    /// Supports plain numbers (sample count) or time suffixes: s, m, h.
+    /// Supports plain numbers (sample count) or time suffixes: ms, s, m, h.
     pub fn history_samples(&self) -> usize {
         let s = self.history.trim();
         if s.is_empty() {
             return 1200;
         }
+        let interval_ms = self.interval_ms() as f64;
+        // Two-char suffix: ms
+        if let Some(num) = s.strip_suffix("ms") {
+            let ms: f64 = match num.trim().parse() {
+                Ok(v) => v,
+                Err(_) => {
+                    eprintln!("Warning: invalid history value '{}', using default 1200", s);
+                    return 1200;
+                }
+            };
+            return ((ms / interval_ms).ceil() as usize).max(10);
+        }
+        // Single-char suffix or plain number
         let (num_part, suffix) = if s.ends_with(|c: char| c.is_ascii_alphabetic()) {
-            (&s[..s.len() - 1], &s[s.len() - 1..])
+            s.split_at(s.len() - 1)
         } else {
             (s, "")
         };
-        let value: f64 = match num_part.parse() {
+        let value: f64 = match num_part.trim().parse() {
             Ok(v) => v,
             Err(_) => {
                 eprintln!("Warning: invalid history value '{}', using default 1200", s);
                 return 1200;
             }
         };
-        let interval_sec = self.interval as f64 / 1000.0;
         let samples = match suffix.to_lowercase().as_str() {
-            "s" => (value / interval_sec).ceil() as usize,
-            "m" => (value * 60.0 / interval_sec).ceil() as usize,
-            "h" => (value * 3600.0 / interval_sec).ceil() as usize,
+            "s" => (value * 1_000.0 / interval_ms).ceil() as usize,
+            "m" => (value * 60_000.0 / interval_ms).ceil() as usize,
+            "h" => (value * 3_600_000.0 / interval_ms).ceil() as usize,
             "" => value as usize,
             other => {
-                eprintln!("Warning: unknown time suffix '{}', treating as sample count", other);
+                eprintln!("Warning: unknown history suffix '{}', treating as sample count", other);
                 value as usize
             }
         };
