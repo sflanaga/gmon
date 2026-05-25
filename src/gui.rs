@@ -270,7 +270,8 @@ impl Application for GmonApp {
              Net source    {}\n\
              IO source     {}\n\
              GPU           {}\n\
-             GPU I2C       {}",
+             GPU I2C       {}\n\
+             SHM path      {}",
             monitor.flags.interval,
             monitor.refresh_interval,
             history_len,
@@ -283,6 +284,7 @@ impl Application for GmonApp {
             } else {
                 "off".to_string()
             },
+            monitor.shm_reader.get_os_path(),
         );
 
         (monitor, Command::none())

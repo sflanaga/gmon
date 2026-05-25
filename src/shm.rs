@@ -237,6 +237,15 @@ impl ShmReader {
         unsafe { (*self.state).collected_mask.load(Ordering::SeqCst) }
     }
 
+    pub fn get_os_path(&self) -> String {
+        let id = self.shm.get_os_id();
+        if id.starts_with('/') {
+            id.to_string()
+        } else {
+            format!("/dev/shm/{}", id)
+        }
+    }
+
     fn read_sample_at(&self, state: &SharedState, idx: usize) -> ShmSample {
         unsafe {
             ShmSample {

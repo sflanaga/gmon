@@ -21,31 +21,31 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    // Handle reset-daemon flag for both daemon-only and GUI modes.
-    if args.reset_daemon {
+    // Stop any existing daemon when --reset-daemon or --daemon is used.
+    if args.reset_daemon || args.daemon {
         match shm::ShmReader::attach() {
             Ok(reader) if reader.is_alive() => {
                 let pid = reader.get_pid();
                 info!(
-                    "Reset requested: stopping existing daemon pid={} (interval={}ms, capacity={} samples)",
+                    "Stopping existing daemon pid={} (interval={}ms, capacity={} samples)",
                     pid,
                     reader.get_interval(),
                     reader.get_capacity()
                 );
                 match Command::new("kill").arg(pid.to_string()).status() {
                     Ok(status) if status.success() => {
-                        info!("Reset requested: sent TERM to pid={} successfully", pid);
+                        info!("Sent TERM to pid={} successfully", pid);
                     }
                     Ok(status) => {
                         warn!(
-                            "Reset requested: kill pid={} returned non-zero status {:?}; startup will continue and stale SHM cleanup may still recover",
+                            "kill pid={} returned non-zero status {:?}; startup will continue and stale SHM cleanup may still recover",
                             pid,
                             status.code()
                         );
                     }
                     Err(err) => {
                         warn!(
-                            "Reset requested: failed to execute kill for pid={} ({:?}); startup will continue",
+                            "Failed to execute kill for pid={} ({:?}); startup will continue",
                             pid,
                             err
                         );
@@ -53,21 +53,38 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 // Give it a moment to die to avoid race with startup below.
                 thread::sleep(Duration::from_millis(200));
-                // Startup logic below will recreate stale SHM if needed.
             }
             Ok(reader) => {
                 info!(
-                    "Reset requested: SHM exists but pid={} is not alive; continuing with startup",
+                    "SHM exists but pid={} is not alive; continuing",
                     reader.get_pid()
                 );
             }
             Err(_) => {
-                info!("Reset requested: no existing daemon found; continuing with startup");
+                info!("No existing daemon found");
             }
+        }
+        // --reset-daemon alone: stop and exit.
+        if args.reset_daemon && !args.daemon {
+            return Ok(());
         }
     }
 
     if args.daemon {
+        // If we are not already the background worker, re-exec self detached and exit.
+        if std::env::var("GMON_DAEMON_CHILD").is_err() {
+            let exe = std::env::current_exe()?;
+            let original_args: Vec<String> = std::env::args().skip(1).collect();
+            let mut cmd = Command::new(exe);
+            cmd.args(&original_args);
+            cmd.env("GMON_DAEMON_CHILD", "1");
+            cmd.stdin(std::process::Stdio::null());
+            cmd.stdout(std::process::Stdio::null());
+            cmd.stderr(std::process::Stdio::null());
+            cmd.spawn()?;
+            return Ok(());
+        }
+
         let net_src = args.net_source.as_deref().unwrap_or("all");
         let io_src = args.io_source.as_deref().unwrap_or("auto");
         info!(
@@ -128,6 +145,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             cmd.arg("--gpu-i2c-interval").arg(args.gpu_i2c_interval.to_string());
             
             // Redirect stdio to allow full detachment
+            cmd.env("GMON_DAEMON_CHILD", "1");
             cmd.stdin(std::process::Stdio::null());
             cmd.stdout(std::process::Stdio::null());
             cmd.stderr(std::process::Stdio::null());
