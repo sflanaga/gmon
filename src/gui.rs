@@ -3,6 +3,7 @@ use iced::{
     event, executor, keyboard, mouse, time, window, Application, Command, Element, Event, Length,
     Point, Settings, Subscription,
 };
+use chrono::Local;
 use log::debug;
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -19,6 +20,32 @@ pub enum Message {
     EventOccurred(Event),
 }
 
+/// Everything the cached geometry is derived from.
+///
+/// Clearing a `Cache` is not free: iced compares primitives by `Arc::ptr_eq`, so
+/// an untouched cache produces an empty damage list and the compositor returns
+/// without rasterising or presenting anything. A cache cleared on every tick
+/// throws that away and repaints the background, the panel frames and ~36 text
+/// labels whether or not any of them changed. Comparing this key tells us which
+/// caches actually went stale.
+#[derive(Clone, Copy, PartialEq, Default)]
+struct ViewKey {
+    visible_len: usize,
+    scroll_offset: usize,
+    is_grid_view: bool,
+    show_info: bool,
+    animations_enabled: bool,
+    visible_groups: [bool; 5],
+    time_mode: TimeMode,
+    interval: u64,
+    refresh_interval: u64,
+    /// Raw bits — the axis labels are formatted straight off these floats.
+    scales: [u32; 4],
+    /// Wall-clock bucket behind the `abs` time labels. Always 0 in `rel` mode,
+    /// where the labels are offsets and don't move on their own.
+    clock_bucket: i64,
+}
+
 pub struct GuiFlags {
     pub cli: Cli,
     pub shm: ShmReader,
@@ -27,7 +54,10 @@ pub struct GuiFlags {
 pub fn run(args: Cli, shm: ShmReader) -> iced::Result {
     let defaults = Settings::<()>::default();
     GmonApp::run(Settings {
-        antialiasing: true,
+        // MSAA only ever meant anything to the wgpu backend, where it cost a
+        // multisampled target plus a resolve pass. tiny-skia anti-aliases paths
+        // itself and ignores this flag.
+        antialiasing: false,
         flags: GuiFlags { cli: args, shm },
         id: defaults.id,
         window: defaults.window,
@@ -77,7 +107,6 @@ struct GmonApp {
     is_grid_view: bool,
     is_fullscreen: bool,
     animations_enabled: bool,
-    is_visible: bool,
     show_info: bool,
     info_text: String,
 
@@ -100,6 +129,10 @@ struct GmonApp {
     grid_cache: Cache,
     line_cache: Cache,
     drag_cache: Cache,
+    /// State the caches were last drawn for; see [`ViewKey`].
+    view_key: ViewKey,
+    /// `(visible_len, scroll_offset)` the adaptive scales were last computed for.
+    scale_window: (usize, usize),
 }
 
 impl Application for GmonApp {
@@ -186,7 +219,9 @@ impl Application for GmonApp {
             shift_tick_snapshot: 0,
             refresh_interval,
             daemon_interval,
-            is_visible: true,
+            // Deliberately stale: the first tick reconciles it and draws once.
+            view_key: ViewKey::default(),
+            scale_window: (usize::MAX, usize::MAX),
         };
 
         for s in initial_samples {
@@ -291,6 +326,7 @@ impl Application for GmonApp {
     }
 
     fn update(&mut self, message: Message) -> Command<Message> {
+        let mut data_changed = false;
         match message {
             Message::Tick => {
                 self.tick_count += 1;
@@ -319,84 +355,73 @@ impl Application for GmonApp {
                 }
 
                 if !self.animations_enabled && new_samples_len > 0 {
-                    let prev_offset = self.scroll_offset;
+                    // Hold the view still over the same samples. The moved
+                    // offset shows up in `ViewKey`, which is what repaints.
                     let max_o = self.history_len.saturating_sub(self.visible_len);
                     self.scroll_offset = (self.scroll_offset + new_samples_len).min(max_o);
-                    if self.scroll_offset != prev_offset {
-                        self.grid_cache.clear();
-                        self.line_cache.clear();
-                        self.drag_cache.clear();
-                    }
                 }
 
                 // --- Adaptive Scaling Logic ---
-                let max_visible_net = self
-                    .get_visible_max(&self.net_down_hist)
-                    .max(self.get_visible_max(&self.net_up_hist));
-                self.net_scale = Self::update_scale(self.net_scale, max_visible_net);
+                // Each `get_visible_max` is an O(visible_len) sweep and there are
+                // six of them; fully zoomed out over a multi-day history that is
+                // millions of comparisons. Nothing can have moved unless a sample
+                // arrived or the window over the data changed, so only look then.
+                let scale_window = (self.visible_len, self.scroll_offset);
+                if new_samples_len > 0 || scale_window != self.scale_window {
+                    self.scale_window = scale_window;
 
-                let max_visible_io = self
-                    .get_visible_max(&self.io_read_hist)
-                    .max(self.get_visible_max(&self.io_write_hist));
-                self.io_scale = Self::update_scale(self.io_scale, max_visible_io);
+                    let max_visible_net = self
+                        .get_visible_max(&self.net_down_hist)
+                        .max(self.get_visible_max(&self.net_up_hist));
+                    self.net_scale = Self::update_scale(self.net_scale, max_visible_net);
 
-                let max_visible_gpu_mem = self.get_visible_max(&self.gpu_mem_hist);
-                self.gpu_mem_scale = Self::update_scale(self.gpu_mem_scale, max_visible_gpu_mem);
+                    let max_visible_io = self
+                        .get_visible_max(&self.io_read_hist)
+                        .max(self.get_visible_max(&self.io_write_hist));
+                    self.io_scale = Self::update_scale(self.io_scale, max_visible_io);
 
-                let max_visible_gpu_power = self.get_visible_max(&self.gpu_power_hist);
-                self.gpu_power_scale = Self::update_power_scale(self.gpu_power_scale, max_visible_gpu_power);
+                    let max_visible_gpu_mem = self.get_visible_max(&self.gpu_mem_hist);
+                    self.gpu_mem_scale = Self::update_scale(self.gpu_mem_scale, max_visible_gpu_mem);
+
+                    let max_visible_gpu_power = self.get_visible_max(&self.gpu_power_hist);
+                    self.gpu_power_scale =
+                        Self::update_power_scale(self.gpu_power_scale, max_visible_gpu_power);
+                }
                 // ------------------------------
 
-                if self.is_visible && self.animations_enabled {
-                    self.line_cache.clear();
-                    self.grid_cache.clear();
-                    self.drag_cache.clear();
-                }
+                // Traces, legend readouts and the status bar follow the data;
+                // the grid behind them does not.
+                data_changed = self.animations_enabled && new_samples_len > 0;
             }
             Message::EventOccurred(Event::Window(_, window_event)) => match window_event {
                 window::Event::Resized { width, .. } => {
+                    // `Cache` keys on the canvas size and invalidates itself when
+                    // it changes, so there is nothing to clear by hand here.
                     self.window_width = width as f32;
-                    self.is_visible = true;
-                    self.grid_cache.clear();
-                    self.drag_cache.clear();
-                    if self.animations_enabled {
-                        self.line_cache.clear();
-                    }
                 }
-                window::Event::Focused | window::Event::Moved { .. } => {
-                    self.is_visible = true;
-                    self.grid_cache.clear();
-                    self.drag_cache.clear();
-                    if self.animations_enabled {
-                        self.line_cache.clear();
-                    }
-                }
+                // Focus and position changes don't alter a single pixel of the
+                // content. They used to repaint the whole window, which made
+                // alt-tabbing around the desktop cost frames.
                 _ => {}
             },
             Message::EventOccurred(Event::Keyboard(keyboard::Event::KeyPressed {
                 key, ..
             })) => {
-                let mut needs_clear = false;
                 match key.as_ref() {
                     keyboard::Key::Character("q") | keyboard::Key::Character("Q") => {
                         return window::close(window::Id::MAIN)
                     }
                     keyboard::Key::Character("s") | keyboard::Key::Character("S") => {
                         self.is_grid_view = !self.is_grid_view;
-                        needs_clear = true;
                     }
                     keyboard::Key::Character("t") | keyboard::Key::Character("T") => {
                         self.flags.time_mode = match self.flags.time_mode {
                             TimeMode::Rel => TimeMode::Abs,
                             TimeMode::Abs => TimeMode::Rel,
                         };
-                        needs_clear = true;
                     }
                     keyboard::Key::Character("a") | keyboard::Key::Character("A") => {
                         self.animations_enabled = !self.animations_enabled;
-                        if self.animations_enabled {
-                            needs_clear = true;
-                        }
                     }
                     keyboard::Key::Character("f") | keyboard::Key::Character("F") => {
                         self.is_fullscreen = !self.is_fullscreen;
@@ -429,30 +454,24 @@ impl Application for GmonApp {
                         self.scroll_offset = 0;
                         debug!("Z-key: visible_len={} populated={} detail_view={}", 
                             self.visible_len, populated_raw, detail_view);
-                        needs_clear = true;
                     }
                     keyboard::Key::Character("=") => {
                         self.visible_len = (self.visible_len / 2).max(10);
-                        needs_clear = true;
                     }
                     keyboard::Key::Character("-") => {
     self.visible_len = (self.visible_len * 2).min(self.history_len);
-    needs_clear = true;
 }
                     keyboard::Key::Character("h")
                     | keyboard::Key::Character("H") => {
                         self.show_info = !self.show_info;
-                        needs_clear = true;
                     }
                     keyboard::Key::Named(keyboard::key::Named::F1) => {
                         self.show_info = !self.show_info;
-                        needs_clear = true;
                     }
                     keyboard::Key::Named(keyboard::key::Named::ArrowLeft)
                     | keyboard::Key::Character("j")
                     | keyboard::Key::Character("J") => {
                         self.scroll_offset = (self.scroll_offset + (self.visible_len / 10).max(1)).min(self.history_len.saturating_sub(self.visible_len));
-                        needs_clear = true;
                     }
                     keyboard::Key::Named(keyboard::key::Named::ArrowRight)
                     | keyboard::Key::Character("k")
@@ -460,54 +479,41 @@ impl Application for GmonApp {
                         self.scroll_offset = self
                             .scroll_offset
                             .saturating_sub((self.visible_len / 10).max(1));
-                        needs_clear = true;
                     }
                     
 keyboard::Key::Character("<") | keyboard::Key::Character(",") => {
     self.refresh_interval = (self.refresh_interval / 2).max(self.daemon_interval);
-    needs_clear = true;
 }
 keyboard::Key::Character(">") | keyboard::Key::Character(".") => {
     self.refresh_interval = (self.refresh_interval * 2).min(16000);
-    needs_clear = true;
 }
 // --- Stat group visibility toggles (guarded by collected_mask) ---
                     keyboard::Key::Character("1") => {
                         if self.collected_mask & crate::shm::COLLECTED_CPU_MEM != 0 {
                             self.visible_groups[0] = !self.visible_groups[0];
-                            needs_clear = true;
                         }
                     }
                     keyboard::Key::Character("2") => {
                         if self.collected_mask & crate::shm::COLLECTED_IO != 0 {
                             self.visible_groups[1] = !self.visible_groups[1];
-                            needs_clear = true;
                         }
                     }
                     keyboard::Key::Character("3") => {
                         if self.collected_mask & crate::shm::COLLECTED_NET != 0 {
                             self.visible_groups[2] = !self.visible_groups[2];
-                            needs_clear = true;
                         }
                     }
                     keyboard::Key::Character("4") => {
                         if self.collected_mask & crate::shm::COLLECTED_GPU != 0 {
                             self.visible_groups[3] = !self.visible_groups[3];
-                            needs_clear = true;
                         }
                     }
                     keyboard::Key::Character("5") => {
                         if self.collected_mask & crate::shm::COLLECTED_GPU_DETAIL != 0 {
                             self.visible_groups[4] = !self.visible_groups[4];
-                            needs_clear = true;
                         }
                     }
                     _ => {}
-                }
-                if needs_clear && self.is_visible {
-                    self.grid_cache.clear();
-                    self.line_cache.clear();
-                    self.drag_cache.clear();
                 }
             }
             Message::EventOccurred(Event::Keyboard(keyboard::Event::ModifiersChanged(m))) => {
@@ -520,23 +526,21 @@ keyboard::Key::Character(">") | keyboard::Key::Character(".") => {
                     let (gl, gr) = self.graph_x_bounds.get();
                     debug!("SHIFT pressed: graph_x_bounds=({:.1}, {:.1}) visible_len={} scroll_offset={} tick={}",
                         gl, gr, self.visible_len, self.scroll_offset, self.tick_count);
-                    self.grid_cache.clear();
-                    self.line_cache.clear();
-                    self.drag_cache.clear();
                 } else if !shift_now && self.shift_held {
                     if let Some(was) = self.pre_shift_animations.take()
                         && !self.drag_zoom_occurred
                     {
                         self.animations_enabled = was;
-                        if was {
-                            self.grid_cache.clear();
-                            self.line_cache.clear();
-                            self.drag_cache.clear();
-                        }
                     }
                     self.zoom_anchor_idx = None;
-                    self.drag_start_x = None;
-                    self.drag_current_x = None;
+                    // Drag state is the one thing ViewKey doesn't track, so
+                    // dropping the selection has to invalidate its cache here —
+                    // otherwise the highlight stays painted after shift is let go.
+                    if self.drag_start_x.is_some() || self.drag_current_x.is_some() {
+                        self.drag_start_x = None;
+                        self.drag_current_x = None;
+                        self.drag_cache.clear();
+                    }
                 }
                 self.shift_held = shift_now;
             }
@@ -582,11 +586,6 @@ keyboard::Key::Character(">") | keyboard::Key::Character(".") => {
                         if new_v_usize != self.visible_len || new_o_usize != self.scroll_offset {
                             self.visible_len = new_v_usize;
                             self.scroll_offset = new_o_usize;
-                            if self.is_visible {
-                                self.grid_cache.clear();
-                                self.line_cache.clear();
-                                self.drag_cache.clear();
-                            }
                         }
                         let actual_anchor = self.scroll_offset as f32
                             + rfrac * (self.visible_len as f32 - 1.0);
@@ -598,11 +597,6 @@ keyboard::Key::Character(">") | keyboard::Key::Character(".") => {
                             let new_o_usize = new_o as usize;
                             if new_o_usize != self.scroll_offset {
                                 self.scroll_offset = new_o_usize;
-                                if self.is_visible {
-                                    self.grid_cache.clear();
-                                    self.line_cache.clear();
-                                    self.drag_cache.clear();
-                                }
                             }
                         }
                         self.zoom_anchor_idx = Some(
@@ -642,9 +636,6 @@ keyboard::Key::Character(">") | keyboard::Key::Character(".") => {
                     if new_vl_usize != self.visible_len || new_o_usize != self.scroll_offset {
                         self.visible_len = new_vl_usize;
                         self.scroll_offset = new_o_usize;
-                        self.grid_cache.clear();
-                        self.line_cache.clear();
-                        self.drag_cache.clear();
                     }
 
                     self.zoom_anchor_idx = None;
@@ -686,13 +677,12 @@ keyboard::Key::Character(">") | keyboard::Key::Character(".") => {
                     }
                     self.drag_zoom_occurred = true;
                     self.pre_shift_animations = None;
-                    self.grid_cache.clear();
-                    self.line_cache.clear();
                     self.drag_cache.clear();
                 }
             }
             _ => {}
         }
+        self.sync_caches(data_changed);
         Command::none()
     }
 
@@ -749,6 +739,60 @@ keyboard::Key::Character(">") | keyboard::Key::Character(".") => {
 }
 
 impl GmonApp {
+    /// State the cached geometry depends on, as of right now.
+    fn current_view_key(&self) -> ViewKey {
+        let interval = self.flags.interval_ms();
+        let visible_seconds = (self.visible_len as f64 * interval as f64) / 1000.0;
+        ViewKey {
+            visible_len: self.visible_len,
+            scroll_offset: self.scroll_offset,
+            is_grid_view: self.is_grid_view,
+            show_info: self.show_info,
+            animations_enabled: self.animations_enabled,
+            visible_groups: self.visible_groups,
+            time_mode: self.flags.time_mode,
+            interval,
+            refresh_interval: self.refresh_interval,
+            scales: [
+                self.net_scale.to_bits(),
+                self.io_scale.to_bits(),
+                self.gpu_mem_scale.to_bits(),
+                self.gpu_power_scale.to_bits(),
+            ],
+            clock_bucket: match self.flags.time_mode {
+                TimeMode::Rel => 0,
+                // Match the resolution `format_absolute_time` actually prints:
+                // minutes past a 30min window, centiseconds below it. Under
+                // `-T abs` and a short window the labels really do change every
+                // frame, and the grid genuinely has to be redrawn.
+                TimeMode::Abs => {
+                    let now = Local::now();
+                    if visible_seconds > 1800.0 {
+                        now.timestamp() / 60
+                    } else {
+                        now.timestamp_millis() / 10
+                    }
+                }
+            },
+        }
+    }
+
+    /// Invalidate exactly the caches that went stale, and no others.
+    ///
+    /// A tick where the shm head hasn't moved and nothing was touched clears
+    /// nothing at all, which is what lets the compositor skip the frame outright.
+    fn sync_caches(&mut self, data_changed: bool) {
+        let key = self.current_view_key();
+        if key != self.view_key {
+            self.view_key = key;
+            self.grid_cache.clear();
+            self.line_cache.clear();
+            self.drag_cache.clear();
+        } else if data_changed {
+            self.line_cache.clear();
+        }
+    }
+
     fn push_hist(buffer: &mut VecDeque<f32>, value: f32, max: usize) {
         buffer.push_back(value);
         if buffer.len() > max {

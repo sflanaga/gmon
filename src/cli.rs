@@ -34,26 +34,28 @@ Keyboard Shortcuts:
   4             - Toggle GPU (Usage% / Memory) [if collected]
   5             - Toggle GPU Detail (Decoder%, Temp, Fan%, Power) [if collected]")]
 pub struct Cli {
-    /// Sampling interval (e.g. 500ms, 1s, 2s). Default: 1s.
+    /// Sampling interval for CPU, memory, network, and disk I/O (e.g. 500ms, 1s, 2s).
     #[arg(short = 'I', long, default_value = "1s")]
     pub interval: String,
-    /// GUI refresh interval (e.g. 250ms, 1s). Clamped to daemon interval minimum. Default: 250ms.
+    /// GUI redraw interval (e.g. 250ms, 1s). Clamped to at least the running daemon's sampling interval.
     #[arg(short = 'R', long, default_value = "250ms")]
     pub refresh: String,
-    /// History buffer size. Plain number = sample count. Append s/m/h (30s, 10m, 1h).
+    /// History buffer size. Plain number = sample count. Append ms/s/m/h for a duration (30s, 10m, 1h).
     #[arg(short = 'H', long, default_value = "1200")]
     pub history: String,
+    /// Network interface to monitor (e.g. eth0). Omit to aggregate all interfaces.
     #[arg(short, long)]
     pub net_source: Option<String>,
+    /// Disk device from /proc/diskstats (e.g. nvme0n1). Omit to auto-detect the device behind /home, falling back to /.
     #[arg(short, long)]
     pub io_source: Option<String>,
     /// Time axis mode: rel (relative) or abs (wall-clock time)
     #[arg(short = 't', long, default_value = "rel", value_enum)]
     pub time_mode: TimeMode,
-    /// Run as a background collector daemon (headless).
+    /// Run as a background collector daemon (headless). Replaces any collector already running, discarding its history.
     #[arg(long)]
     pub daemon: bool,
-    /// Reset (kill) the existing daemon and start a new one with the provided arguments.
+    /// Stop the running collector and exit. Not needed with --daemon, which replaces it anyway.
     #[arg(short = 'r', long)]
     pub reset_daemon: bool,
     /// List available network and disk sources, then exit.
@@ -62,9 +64,10 @@ pub struct Cli {
     /// Disable GPU monitoring in the daemon (reduces CPU overhead).
     #[arg(long)]
     pub no_gpu: bool,
-    /// GPU sampling interval (e.g. 1s, 500ms). 0 = disable GPU monitoring entirely. Default: 1s.
+    /// GPU sampling interval (e.g. 1s, 4s). Clamped to at least the sampling interval. 0 = disable GPU monitoring entirely.
     #[arg(long, default_value = "1s")]
     pub gpu_interval: String,
+    /// Print help.
     #[arg(short, long, action = clap::ArgAction::HelpShort)]
     pub help: Option<bool>,
 }

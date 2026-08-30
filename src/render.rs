@@ -237,8 +237,11 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
             grid_layout.push((graph_rect, "", axes));
         }
 
-        // ── Grid / axes geometry (cached) ───────────────────────
-        let grid_geom = self.grid_cache.draw(renderer, bounds.size(), |frame| {
+        // Publish the graph's x-extent for the zoom and drag maths in `gui`.
+        // This has to sit outside the cached closure: the closure only runs when
+        // the grid is actually redrawn, but the bounds are read on every mouse
+        // event.
+        {
             let fallback_rect = Rectangle {
                 x: PADDING + left_axis_w,
                 y: PADDING,
@@ -247,6 +250,10 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
             };
             let r0 = grid_layout.first().map(|(rect, _, _)| rect).unwrap_or(&fallback_rect);
             self.graph_x_bounds.set((r0.x, r0.x + r0.width));
+        }
+
+        // ── Grid / axes geometry (cached) ───────────────────────
+        let grid_geom = self.grid_cache.draw(renderer, bounds.size(), |frame| {
             frame.fill(
                 &Path::rectangle(Point::ORIGIN, frame.size()),
                 Color::from_rgb8(15, 15, 20),
@@ -329,25 +336,32 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
 
         // ── Line + legend geometry (cached) ──────────────────────
         let line_geom = self.line_cache.draw(renderer, bounds.size(), |frame| {
-            let get_slice = |b: &VecDeque<f32>| -> Vec<f32> {
+            // Copy out only the series that get drawn — a hidden group used to
+            // cost a full slice copy anyway. `range` is exact-size, so each
+            // visible one is a single sized allocation rather than a grow loop,
+            // and `draw_lines` already skips anything shorter than two points.
+            let get_slice = |b: &VecDeque<f32>, wanted: bool| -> Vec<f32> {
+                if !wanted {
+                    return Vec::new();
+                }
                 let end = b.len().saturating_sub(self.scroll_offset);
                 let start = end.saturating_sub(self.visible_len);
-                b.iter().skip(start).take(end - start).cloned().collect()
+                b.range(start..end).copied().collect()
             };
             // System slices
-            let d_cpu = get_slice(self.cpu);
-            let d_mem = get_slice(self.mem);
-            let d_nd  = get_slice(self.net_down);
-            let d_nu  = get_slice(self.net_up);
-            let d_ir  = get_slice(self.io_read);
-            let d_iw  = get_slice(self.io_write);
+            let d_cpu = get_slice(self.cpu, vis[0]);
+            let d_mem = get_slice(self.mem, vis[0]);
+            let d_nd  = get_slice(self.net_down, vis[2]);
+            let d_nu  = get_slice(self.net_up, vis[2]);
+            let d_ir  = get_slice(self.io_read, vis[1]);
+            let d_iw  = get_slice(self.io_write, vis[1]);
             // GPU slices
-            let d_gpu  = get_slice(self.gpu_usage);
-            let d_gm   = get_slice(self.gpu_mem);
-            let d_dec  = get_slice(self.gpu_decoder);
-            let d_temp = get_slice(self.gpu_temp);
-            let d_fan  = get_slice(self.gpu_fan);
-            let d_pow  = get_slice(self.gpu_power);
+            let d_gpu  = get_slice(self.gpu_usage, vis[3]);
+            let d_gm   = get_slice(self.gpu_mem, vis[3]);
+            let d_dec  = get_slice(self.gpu_decoder, vis[4]);
+            let d_temp = get_slice(self.gpu_temp, vis[4]);
+            let d_fan  = get_slice(self.gpu_fan, vis[4]);
+            let d_pow  = get_slice(self.gpu_power, vis[4]);
 
             let mut draw_lines = |r: Rectangle, data: Vec<(&Vec<f32>, Color, f32)>| {
                 let pixel_w = (r.width.ceil() as usize).max(1);
@@ -392,19 +406,30 @@ impl<'a> canvas::Program<Message> for GraphProgram<'a> {
                     }
 
                     if line_points.len() >= 2 {
-                        let mut fill_builder = Builder::new();
-                        fill_builder.move_to(line_points[0]);
-                        for pt in line_points.iter().skip(1) { fill_builder.line_to(*pt); }
-                        let last = *line_points.last().unwrap();
-                        let first = line_points[0];
-                        let base_y = r.y + r.height;
-                        fill_builder.line_to(Point::new(last.x, base_y));
-                        fill_builder.line_to(Point::new(first.x, base_y));
-                        fill_builder.close();
+                        // The translucent area under each trace is the single most
+                        // expensive thing on screen. Each one spans from the trace
+                        // down to the baseline, and in the overlay view twelve of
+                        // them blend over the same pixels every frame — around 30%
+                        // of all CPU in the software rasteriser, nearly all of it in
+                        // `source_over`. Grid view gives each group its own rect
+                        // with two (or four) series in it, so the overdraw is
+                        // bounded and the fill still reads as depth; the overlay
+                        // view is where it turns into a wash and costs real frames.
+                        if self.is_grid_view {
+                            let mut fill_builder = Builder::new();
+                            fill_builder.move_to(line_points[0]);
+                            for pt in line_points.iter().skip(1) { fill_builder.line_to(*pt); }
+                            let last = *line_points.last().unwrap();
+                            let first = line_points[0];
+                            let base_y = r.y + r.height;
+                            fill_builder.line_to(Point::new(last.x, base_y));
+                            fill_builder.line_to(Point::new(first.x, base_y));
+                            fill_builder.close();
 
-                        let mut fill_color = c;
-                        fill_color.a = 0.12;
-                        frame.fill(&fill_builder.build(), fill_color);
+                            let mut fill_color = c;
+                            fill_color.a = 0.12;
+                            frame.fill(&fill_builder.build(), fill_color);
+                        }
                         frame.stroke(&stroke_builder.build(), Stroke::default().with_color(c).with_width(1.8));
                     }
                 }

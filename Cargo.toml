@@ -4,7 +4,11 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-iced = { version = "0.12", features = ["canvas", "tokio"] }
+# No wgpu: this drops the Vulkan context, ~40 crates and ~6.5MB of binary, and
+# leaves iced on its tiny-skia software renderer, which presents straight to
+# wl_shm the way foot does. `fira-sans` has to be re-listed because it lives in
+# iced's default feature set.
+iced = { version = "0.12", default-features = false, features = ["canvas", "tokio", "fira-sans"] }
 clap = { version = "4.4", features = ["derive"] }
 env_logger = "0.10"
 log = "0.4"
